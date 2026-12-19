@@ -1,0 +1,51 @@
+# Render Blueprint. Secrets are entered in the dashboard, not stored here.
+# Free web services sleep after 15 minutes without inbound traffic.
+# Keep only exbot-api awake with an external ping to /api/keepalive every 10 minutes.
+# Do not keep both free services awake all month: the workspace has 750 free hours.
+services:
+  - type: web
+    name: exbot-api
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /api/health
+    envVars:
+      - key: EXBOT_ENV
+        value: production
+      - key: EXBOT_ALLOW_LIVE
+        value: "false"
+      - key: EXBOT_ENABLE_STREAMS
+        value: "true"
+      - key: EXBOT_SECRET_KEY
+        sync: false
+      - key: EXBOT_ENCRYPTION_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: LLM_BASE_URL
+        value: https://api.openai.com/v1
+      - key: LLM_MODEL
+        value: gpt-4o-mini
+      - key: LLM_API_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+
+  - type: web
+    name: exbot-web
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./frontend/Dockerfile
+    dockerContext: ./frontend
+    envVars:
+      - key: NEXT_PUBLIC_API_URL
+        sync: false
