@@ -1,5 +1,7 @@
 .env
 .env.local
+env.render
+.env.render
 __pycache__/
 *.py[cod]
 .pytest_cache/

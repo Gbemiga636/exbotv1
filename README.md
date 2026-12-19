@@ -41,7 +41,9 @@ Open http://localhost:3000 and create a desk. The first simulated book starts at
 
 The database is already Supabase, through the Session pooler `aws-1-eu-north-1.pooler.supabase.com` on port 5432. The direct `db.` host is IPv6-only, so this PC and most hosts should keep using the pooler. The user is `postgres.ptpfmjskashbbluhryps`. The app creates schema `exbot` itself. Do not put the database password, the service-role key, or the OpenAI key in the frontend or in git.
 
-The easiest place to deploy the app itself is [Render](https://render.com). You connect GitHub and Render builds the two Dockerfiles. There is no virtual machine and no SSH.
+The easiest place to deploy the app itself is [Render](https://render.com). You connect GitHub and Render builds the Dockerfiles. There is no virtual machine and no SSH.
+
+If you create a Docker web service by hand, Render looks for `Dockerfile` at the repo root. That root file builds the API. The site is a second service with Root Directory `frontend`. A Blueprint from `render.yaml` creates both services.
 
 1. Create a GitHub repository and push this project. Do not commit `.env`.
 2. In Render, choose New, then Blueprint, and point it at the repo. `render.yaml` describes the API and the site.
