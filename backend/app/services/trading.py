@@ -762,22 +762,24 @@ def pd_isna(value) -> bool:
 def run_cycle(db: Session, user: User, account: Account, symbols: list[str], timeframe: str, enabled: set[str], execute: bool) -> dict:
     market = getattr(account, "market", None) or "crypto"
     if market == "options":
-        return {
-            "scan": {"opportunities": [], "ranked": [], "errors": [], "timeframe": timeframe},
-            "notes": ["Options stay on the model screen. The bot does not invent a contract fill from the underlying price."],
-            "placed": None,
-        }
+        from app.markets.options import scan_underlyings
+
+        scan = scan_underlyings(timeframe)
+        notes = ["Options bot is scanning model contracts. No order is sent, because there is no broker chain."]
+        notes.extend(f"{row['symbol']}: {row['strategy']}. {row['why']}" for row in scan["opportunities"][:3])
+        return {"scan": scan, "notes": notes, "placed": None}
     if market == "forex":
         from app.markets.forex import PAIRS as FOREX_PAIRS
         from app.markets.forex import quote_pair
 
-        notes = ["Forex is showing ECB reference rates. No order is sent, because a daily reference rate is not a trade signal."]
+        notes = ["Forex bot is scanning reference rates. No order is sent, because a daily rate is not a trade signal."]
         opportunities = []
         for symbol in FOREX_PAIRS:
             try:
                 opportunities.append(quote_pair(symbol))
             except Exception as exc:
                 notes.append(f"{symbol}: {exc.__class__.__name__}")
+        notes.extend(f"{row['symbol']}: {row.get('strategy', 'Stand aside')}." for row in opportunities[:3])
         return {
             "scan": {"opportunities": opportunities, "ranked": [], "errors": [], "timeframe": timeframe},
             "notes": notes,

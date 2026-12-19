@@ -117,3 +117,57 @@ def defined_risk(structure: str, legs: list[dict]) -> dict:
         "max_gain": credit,
         "reason": "Max loss is the strike width minus the modeled credit. Early assignment is not eliminated.",
     }
+
+
+def scan_underlyings(timeframe: str = "15m") -> dict:
+    """Price a 30-day at-the-money model call for each watched underlying. This is not a chain."""
+    import os
+
+    from app.market_data.service import MarketDataError, get_quote
+    from app.strategies.pairs import OPTIONS_PLAYBOOKS, pair_playbook
+
+    fixture_spots = {"BTC/USDT": 65000.0, "ETH/USDT": 3500.0, "SOL/USDT": 150.0}
+    opportunities = []
+    errors = []
+    for symbol in OPTIONS_PLAYBOOKS:
+        play = pair_playbook("options", symbol)
+        spot = None
+        try:
+            if os.environ.get("EXBOT_OFFLINE") == "1":
+                spot = fixture_spots[symbol]
+            else:
+                spot = float(get_quote(symbol).price)
+        except (MarketDataError, Exception) as exc:
+            errors.append({"symbol": symbol, "error": str(exc)[:180]})
+        row = {
+            "symbol": symbol,
+            "abstain": True,
+            "signal": None,
+            "strategy": play["strategy"],
+            "why": play["why"],
+            "reason": play["why"],
+            "spot": spot,
+            "model": None,
+        }
+        if spot and spot > 0:
+            modeled = estimate_contract(
+                spot=spot,
+                strike=spot,
+                days=30,
+                volatility=float(play.get("model_vol") or 40),
+                rate=0.04,
+                right="call",
+                contracts=1,
+            )
+            row["model"] = {
+                "right": "call",
+                "days": 30,
+                "volatility": modeled["volatility"],
+                "price": modeled["price"],
+                "delta": modeled["delta"],
+                "premium": modeled["premium"],
+                "max_loss": modeled["max_loss"],
+                "note": "Assumed volatility, not a listed implied volatility.",
+            }
+        opportunities.append(row)
+    return {"opportunities": opportunities, "ranked": [], "errors": errors, "timeframe": timeframe}

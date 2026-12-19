@@ -117,10 +117,13 @@ def quote_pair(symbol: str, rates: dict | None = None) -> dict:
     half = spread_pips(symbol) * pip_size(symbol) / Decimal("2")
     bid = mid - half
     ask = mid + half
+    from app.strategies.pairs import pair_playbook
+
     open_sessions = [row["name"] for row in sessions() if row["open"]]
-    reason = "No order is proposed. A daily reference rate is not evidence of an edge."
+    play = pair_playbook("forex", symbol)
+    reason = play["why"]
     if not open_sessions:
-        reason = "Major sessions are closed. No order is proposed."
+        reason = "Major sessions are closed. No order is proposed. " + play["why"]
     return {
         "symbol": symbol,
         "mid": float(mid),
@@ -133,5 +136,7 @@ def quote_pair(symbol: str, rates: dict | None = None) -> dict:
         "sessions": open_sessions,
         "signal": None,
         "abstain": True,
+        "strategy": play["strategy"],
+        "why": play["why"],
         "reason": reason,
     }

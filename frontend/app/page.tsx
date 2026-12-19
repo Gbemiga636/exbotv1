@@ -82,7 +82,11 @@ export default function OverviewPage() {
     refetchInterval: 20000,
   });
   const health = useQuery({ queryKey: ["health"], queryFn: () => api<Record<string, string | boolean>>("/api/health"), refetchInterval: 15000 });
-  const markets = useQuery({ queryKey: ["markets"], queryFn: () => api<{ markets: Record<string, Array<{ id: string; name: string; cash: number; equity: number | null }>>; notes: string[] }>("/api/markets/summary") });
+  const markets = useQuery({ queryKey: ["markets"], queryFn: () => api<{ markets: Record<string, Array<{ id: string; name: string; environment: string; cash: number; equity: number | null }>>; notes: string[] }>("/api/markets/summary") });
+  const pairs = useQuery({
+    queryKey: ["strategy-pairs", selectedMarket(modeId)],
+    queryFn: () => api<{ pairs: Array<{ symbol: string; market: string; strategy: string; why: string }>; note: string }>(`/api/strategies/pairs?market=${selectedMarket(modeId)}`),
+  });
   const bot = useQuery({
     queryKey: ["bot"],
     queryFn: () => api<{ running: boolean; paused?: boolean; state?: string; started_at?: string | null; account_id?: string; last_run_at?: string | null; last_error?: string; last_summary?: string }>("/api/bot/status"),
@@ -337,7 +341,7 @@ export default function OverviewPage() {
           <p className="text-sm text-mute">Open positions {(positions.data || []).length}. Last cycle {when(bot.data?.last_run_at)}. {summary}</p>
           {bot.data?.last_error && <div className="error">{bot.data.last_error}</div>}
           <div className="desk-controls">
-            <button className="btn" disabled={!selected.can_execute || pending !== ""} onClick={() => setBot("start")}><i className="fa-solid fa-play" aria-hidden="true" /> {pending === "start" ? "Starting" : "Start bot"}</button>
+            <button className="btn" disabled={(!selected.can_execute && selected.environment !== "simulated") || pending !== ""} onClick={() => setBot("start")}><i className="fa-solid fa-play" aria-hidden="true" /> {pending === "start" ? "Starting" : "Start bot"}</button>
             <button className="btn secondary" disabled={!bot.data?.running || Boolean(bot.data?.paused) || pending !== ""} onClick={() => setBot("pause")}><i className="fa-solid fa-pause" aria-hidden="true" /> Pause</button>
             <button className="btn secondary" disabled={!bot.data?.paused || pending !== ""} onClick={() => setBot("resume")}><i className="fa-solid fa-forward" aria-hidden="true" /> Resume</button>
             <button className="btn secondary" disabled={pending !== ""} onClick={() => setBot("stop")}><i className="fa-solid fa-stop" aria-hidden="true" /> Stop</button>
@@ -389,12 +393,12 @@ export default function OverviewPage() {
       <section className="grid gap-3 md:grid-cols-3">
         {["crypto", "forex", "options"].map((market) => {
           const books = markets.data?.markets?.[market] || [];
-          const total = books.reduce((sum, book) => sum + (book.equity ?? book.cash ?? 0), 0);
+          const book = books.find((item) => item.environment === "simulated") || books[0];
           return (
             <Link key={market} href={`/${market}`} className="panel market-tile">
               <div className="eyebrow"><i className={`fa-solid ${MARKET_ICON[market]}`} aria-hidden="true" /> {market}</div>
-              <div className="stat-value mt-2">{books.length ? shown(total, display, rate) : "—"}</div>
-              <p className="mt-2 text-xs text-mute">{books.length} book{books.length === 1 ? "" : "s"}</p>
+              <div className="stat-value mt-2">{book ? shown(book.equity ?? book.cash, display, rate) : "—"}</div>
+              <p className="mt-2 text-xs text-mute">{book ? book.name : "No book"}</p>
             </Link>
           );
         })}
@@ -404,6 +408,24 @@ export default function OverviewPage() {
           {markets.data?.notes.map((note) => <p key={note} className="text-xs leading-5 text-mute">{note}</p>)}
         </section>
       )}
+      <section className="panel">
+        <h2 className="section-label mb-3"><i className="fa-solid fa-layer-group" aria-hidden="true" /> Pair strategies</h2>
+        <p className="mb-3 text-xs text-mute">{pairs.data?.note || "Each pair has a watch rule. None of these notes is a promised edge."}</p>
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Pair</th><th>Strategy</th><th>Why</th></tr></thead>
+            <tbody>
+              {(pairs.data?.pairs || []).map((row) => (
+                <tr key={`${row.market}-${row.symbol}`}>
+                  <td>{row.symbol}</td>
+                  <td>{row.strategy}</td>
+                  <td className="text-xs text-mute">{row.why}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       <section className="panel space-y-2">
         <h2 className="section-label"><i className="fa-solid fa-newspaper" aria-hidden="true" /> News watch</h2>
@@ -488,12 +510,18 @@ export default function OverviewPage() {
   );
 }
 
+function selectedMarket(modeId: string): string {
+  if (modeId.startsWith("forex")) return "forex";
+  if (modeId.startsWith("options")) return "options";
+  return "crypto";
+}
+
 function readSummary(raw: string | undefined): string {
   if (!raw) return "";
   try {
     const parsed = JSON.parse(raw) as { notes?: string[]; placed?: { symbol?: string; status?: string } | null };
     const placed = parsed.placed?.symbol ? `Last order ${parsed.placed.symbol} ${parsed.placed.status || ""}. ` : "";
-    return placed + (parsed.notes || []).slice(0, 2).join(" ");
+    return placed + (parsed.notes || []).slice(0, 4).join(" ");
   } catch {
     return raw;
   }

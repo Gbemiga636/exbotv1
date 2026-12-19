@@ -31,7 +31,7 @@ from app.market_data.service import (
 )
 from app.markets.forex import PAIRS as FOREX_PAIRS
 from app.markets.forex import quote_pair, reference_rates, sessions, usd_ngn
-from app.markets.options import defined_risk, estimate_contract
+from app.markets.options import defined_risk, estimate_contract, scan_underlyings
 from app.models import (
     Account,
     AuditLog,
@@ -82,6 +82,7 @@ from app.services.trading import (
 )
 from app.intelligence.decision import KNOWLEDGE, validation_status
 from app.strategies.library import get_strategy, list_strategies
+from app.strategies.pairs import CRYPTO_PAIRS, pair_notes
 
 router = APIRouter(prefix="/api")
 
@@ -522,6 +523,22 @@ def withdraw(account_id: str, body: CashBody, request: Request, user: User = Dep
     return {"cash": f(account.cash)}
 
 
+def _replace_simulated_cash(db: Session, account: Account, balance, note: str) -> None:
+    """Set paper cash to the requested amount. This replaces the balance; it does not add to it."""
+    balance = q(balance)
+    account.cash = q(0)
+    account.equity_peak = balance
+    account.day_start_equity = balance
+    account.day_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    account.trading_locked = False
+    account.lock_reason = ""
+    account.kill_switch = False
+    db.flush()
+    post(db, account, balance, "deposit", note)
+    if q(account.cash) != balance:
+        account.cash = balance
+
+
 @router.post("/accounts/{account_id}/reset")
 def reset_account(account_id: str, body: ResetBody, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     account = _owned_account(db, user, account_id)
@@ -535,15 +552,7 @@ def reset_account(account_id: str, body: ResetBody, request: Request, user: User
     for row in db.scalars(select(EquityPoint).where(EquityPoint.account_id == account.id)):
         db.delete(row)
     balance = q(body.starting_balance)
-    account.cash = q(0)
-    account.equity_peak = balance
-    account.day_start_equity = balance
-    account.day_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    account.trading_locked = False
-    account.lock_reason = ""
-    account.kill_switch = False
-    db.flush()
-    post(db, account, balance, "deposit", "Simulated account reset")
+    _replace_simulated_cash(db, account, balance, "Simulated account reset")
     audit(db, user.id, "account_reset", str(balance), client_ip(request))
     db.commit()
     return {"cash": f(account.cash), "starting_balance": f(balance)}
@@ -610,16 +619,8 @@ def set_simulated_balance(account_id: str, body: SimulatedBalanceBody, request: 
 
     for row in db.scalars(select(EquityPoint).where(EquityPoint.account_id == account.id)):
         db.delete(row)
-    account.cash = q(0)
-    account.equity_peak = balance
-    account.day_start_equity = balance
-    account.day_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    account.trading_locked = False
-    account.lock_reason = ""
-    account.kill_switch = False
+    _replace_simulated_cash(db, account, balance, f"Simulated balance set in {currency}")
     account.display_currency = currency
-    db.flush()
-    post(db, account, balance, "deposit", f"Simulated balance set in {currency}")
     audit(db, user.id, "simulated_balance", f"{currency} {entered}", client_ip(request))
     db.commit()
     return {
@@ -811,6 +812,17 @@ def funding(symbol: str):
     return _guard(lambda: fetch_funding(symbol.upper()))
 
 
+@router.get("/strategies/pairs")
+def strategy_pairs(market: str | None = None, user: User = Depends(current_user)):
+    chosen = market.lower() if market else None
+    if chosen and chosen not in {"crypto", "forex", "options"}:
+        raise HTTPException(status_code=400, detail="Market must be crypto, forex, or options")
+    return {
+        "pairs": pair_notes(chosen),
+        "note": "These are the rules the desk uses to watch each pair. None of them is a promised edge.",
+    }
+
+
 @router.get("/strategies")
 def strategies(user: User = Depends(current_user), db: Session = Depends(get_db)):
     enabled = {
@@ -864,6 +876,10 @@ def research_knowledge(user: User = Depends(current_user)):
 @router.get("/scanner")
 def scanner(account_id: str, timeframe: str = "15m", user: User = Depends(current_user), db: Session = Depends(get_db)):
     account = _owned_account(db, user, account_id)
+    market = getattr(account, "market", None) or "crypto"
+    if market in {"forex", "options"}:
+        result = _guard(lambda: run_cycle(db, user, account, [], timeframe, set(), execute=False))
+        return result["scan"]
     settings = db.get(UserSetting, user.id)
     symbols = [item.strip().upper() for item in (settings.watchlist if settings else "").split(",") if item.strip()] or DEFAULT_SYMBOLS
     enabled = {
@@ -895,18 +911,37 @@ def start_bot(body: BotBody, user: User = Depends(current_user), db: Session = D
         state.watchlist = body.watchlist
     elif market == "crypto":
         state.watchlist = CRYPTO_WATCHLIST
+    elif market == "forex":
+        state.watchlist = ",".join(FOREX_PAIRS)
+    elif market == "options":
+        state.watchlist = ",".join(CRYPTO_PAIRS[:3])
     if market == "crypto":
         _enable_crypto_bot(db, user)
     note = "Scanning the crypto watchlist. A cycle takes the single best signal that clears risk, then exits at the stop, the target, or the trailed stop."
     if market == "forex":
-        note = "This Forex book will keep scanning reference rates and will not send an order."
+        note = "This Forex book is scanning each pair. It will not send an order."
     elif market == "options":
-        note = "This options book will stay on. Contract orders are not sent."
+        note = "This options book is scanning model contracts. It will not send an order."
     elif account.environment == "demo":
         note = "Scanning the crypto watchlist on the demo venue. Orders go only to that venue's demo host."
     state.last_error = ""
     state.last_summary = json.dumps({"placed": None, "notes": [note], "ranked": 0})
     db.add(state)
+    if market in {"forex", "options"}:
+        enabled = {
+            row.strategy_key
+            for row in db.scalars(select(StrategySetting).where(StrategySetting.user_id == user.id, StrategySetting.enabled.is_(True)))
+        }
+        symbols = [item.strip().upper() for item in (state.watchlist or "").split(",") if item.strip()]
+        try:
+            result = run_cycle(db, user, account, symbols, state.timeframe, enabled, execute=True)
+            state.last_summary = json.dumps(
+                {"placed": result["placed"], "notes": result["notes"], "ranked": len(result["scan"]["ranked"])}
+            )[:4000]
+            state.last_error = ""
+        except Exception as exc:
+            state.last_error = str(exc)[:500]
+        state.last_run_at = utcnow()
     audit(db, user.id, "bot_started", f"{account.environment} {market}")
     db.commit()
     return {"running": True, "environment": account.environment, "market": market, "executes_orders": market == "crypto", "note": note}
@@ -1587,10 +1622,10 @@ MODE_CATALOG = (
     ("crypto_simulated", "Crypto", "crypto", "simulated", "Simulated", False, True),
     ("crypto_live", "Crypto", "crypto", "live", "Real", True, True),
     ("crypto_testnet", "Crypto", "crypto", "demo", "Testnet", True, True),
-    ("forex_simulated", "Forex", "forex", "simulated", "Simulated", False, False),
+    ("forex_simulated", "Forex", "forex", "simulated", "Simulated", False, True),
     ("forex_live", "Forex", "forex", "live", "Real", True, False),
     ("forex_testnet", "Forex", "forex", "demo", "Testnet", True, False),
-    ("options_simulated", "Options", "options", "simulated", "Simulated", False, False),
+    ("options_simulated", "Options", "options", "simulated", "Simulated", False, True),
     ("options_live", "Options", "options", "live", "Real", True, False),
 )
 
@@ -1628,9 +1663,9 @@ def trading_modes(user: User = Depends(current_user), db: Session = Depends(get_
         elif environment == "live" and book is not None and not book.live_authorized:
             reason = "Arm this live book with ENABLE LIVE TRADING before the bot can start."
         elif market == "forex":
-            reason = "Forex simulation scans reference rates and does not send an order."
+            reason = "Forex simulation can start. It scans each pair and does not send an order."
         elif market == "options":
-            reason = "Options simulation prices contracts. It does not send an order."
+            reason = "Options simulation can start. It prices model contracts and does not send an order."
         running = bool(state and state.running and book and state.account_id == book.id and not getattr(state, "paused", False))
         modes.append(
             {
@@ -1751,6 +1786,11 @@ def forex_order(body: OrderBody, request: Request, user: User = Depends(current_
     payload["price_source"] = quote["source"]
     payload["note"] = "Paper fill from a reference rate plus spread and slippage. Not a broker fill."
     return payload
+
+
+@router.get("/options/scan")
+def options_scan(user: User = Depends(current_user)):
+    return scan_underlyings()
 
 
 @router.post("/options/estimate")

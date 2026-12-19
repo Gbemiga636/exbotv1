@@ -38,7 +38,7 @@ export default function PaperPage() {
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-medium">Paper trading</h1>
-        <p className="text-sm text-mute">Virtual cash never leaves this process. The bot evaluates enabled strategies and may abstain.</p>
+        <p className="text-sm text-mute">Virtual cash never leaves this process. Set balance replaces the paper cash. Add deposit increases it. The bot evaluates enabled strategies and may abstain.</p>
       </div>
       {account?.environment !== "simulated" && <div className="error">The selected book is {account?.environment}. Switch to the simulated book to change virtual capital.</div>}
       <section className="panel space-y-4">
@@ -52,8 +52,9 @@ export default function PaperPage() {
         </div>
         <div className="flex flex-wrap gap-2">
           <input className="field max-w-40" value={amount} onChange={(event) => setAmount(event.target.value)} />
-          <button className="btn" onClick={() => account && call(`/api/accounts/${account.id}/reset`, { starting_balance: Number(amount) })}>Reset to custom</button>
-          <button className="btn secondary" onClick={() => account && call(`/api/accounts/${account.id}/deposit`, { amount: Number(amount) })}>Deposit</button>
+          <button className="btn" onClick={() => account && call(`/api/accounts/${account.id}/simulated-balance`, { amount: Number(amount), currency: "USD" })}>Set balance</button>
+          <button className="btn secondary" onClick={() => account && call(`/api/accounts/${account.id}/reset`, { starting_balance: Number(amount) })}>Reset to custom</button>
+          <button className="btn secondary" onClick={() => account && call(`/api/accounts/${account.id}/deposit`, { amount: Number(amount) })}>Add deposit</button>
           <button className="btn secondary" onClick={() => account && call(`/api/accounts/${account.id}/withdraw`, { amount: Number(amount) })}>Withdraw</button>
         </div>
       </section>

@@ -32,10 +32,13 @@ def test_eight_modes_keep_unavailable_brokers_from_starting(client, auth):
         "options_live",
     }
     assert modes["crypto_simulated"]["can_execute"] is True
+    assert modes["forex_simulated"]["can_execute"] is True
+    assert modes["options_simulated"]["can_execute"] is True
     assert modes["crypto_simulated"]["cash"] == 1000
     assert modes["forex_simulated"]["cash"] == 1000
     assert modes["options_simulated"]["cash"] == 1000
     assert modes["forex_live"]["can_execute"] is False
+    assert modes["options_live"]["can_execute"] is False
     assert modes["forex_live"]["account_id"] is None
     assert modes["options_live"]["connection"] == "unavailable"
     assert modes["crypto_testnet"]["credentials_required"] is True
@@ -53,6 +56,13 @@ def test_desk_has_three_paper_books_and_bot_start_is_honest(client, auth):
     started = client.post("/api/bot/start", json={"account_id": forex["id"], "timeframe": "15m", "interval_seconds": 60})
     assert started.status_code == 200, started.text
     assert started.json()["executes_orders"] is False
+    status = client.get("/api/bot/status")
+    assert status.json()["running"] is True
+    assert status.json()["last_run_at"]
+    options = next(row for row in books.json() if row["market"] == "options" and row["environment"] == "simulated")
+    options_start = client.post("/api/bot/start", json={"account_id": options["id"], "timeframe": "15m", "interval_seconds": 60})
+    assert options_start.status_code == 200, options_start.text
+    assert options_start.json()["executes_orders"] is False
     crypto = next(row for row in books.json() if row["market"] == "crypto" and row["environment"] == "simulated")
     crypto_start = client.post("/api/bot/start", json={"account_id": crypto["id"]})
     assert crypto_start.status_code == 200, crypto_start.text
@@ -70,6 +80,7 @@ def test_forex_scan_abstains_and_paper_order_is_not_a_broker_fill(client, auth):
     assert scan.status_code == 200, scan.text
     assert scan.json()["source"] == "fixture"
     assert all(pair["abstain"] and pair["signal"] is None for pair in scan.json()["pairs"])
+    assert all(pair.get("strategy") and pair.get("why") for pair in scan.json()["pairs"])
     blocked = client.post("/api/accounts", json={"environment": "live", "market": "forex", "starting_balance": 10000, "exchange": "oanda"})
     assert blocked.status_code == 400
     opened = client.post("/api/accounts", json={"environment": "simulated", "market": "forex", "starting_balance": 10000, "name": "Forex paper"})
@@ -141,3 +152,25 @@ def test_simulated_balance_can_be_set_in_dollars_or_naira(client, auth):
     assert demo.status_code == 200, demo.text
     refused = client.post(f"/api/accounts/{demo.json()['id']}/simulated-balance", json={"amount": 500, "currency": "USD"})
     assert refused.status_code == 400
+
+
+def test_forex_and_options_balance_of_fifty_replaces_the_opening_thousand(client, auth):
+    books = client.get("/api/accounts").json()
+    for market in ("crypto", "forex", "options"):
+        book = next(row for row in books if row["market"] == market and row["environment"] == "simulated")
+        assert book["cash"] == 1000
+        changed = client.post(f"/api/accounts/{book['id']}/simulated-balance", json={"amount": 50, "currency": "USD"})
+        assert changed.status_code == 200, changed.text
+        assert changed.json()["cash"] == 50
+        after = next(row for row in client.get("/api/accounts").json() if row["id"] == book["id"])
+        assert after["cash"] == 50
+        mode = next(row for row in client.get("/api/modes").json()["modes"] if row["account_id"] == book["id"])
+        assert mode["cash"] == 50
+    pairs = client.get("/api/strategies/pairs")
+    assert pairs.status_code == 200, pairs.text
+    symbols = {row["symbol"] for row in pairs.json()["pairs"]}
+    assert {"BTC/USDT", "EUR/USD", "USD/JPY", "ETH/USDT"} <= symbols
+    options_scan = client.get("/api/options/scan")
+    assert options_scan.status_code == 200, options_scan.text
+    assert options_scan.json()["opportunities"]
+    assert all(row["abstain"] for row in options_scan.json()["opportunities"])

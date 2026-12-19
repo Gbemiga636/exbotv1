@@ -48,7 +48,7 @@ export default function ScannerPage() {
                   <td>{decision?.decision || "NO TRADE"}</td>
                   <td>{[(row.regime as { primary?: string } | undefined)?.primary, ...(((row.regime as { tags?: string[] } | undefined)?.tags) || [])].filter(Boolean).join(" · ") || "—"}</td>
                   <td>{signal?.side || "abstain"}</td>
-                  <td>{signal?.strategy || "—"}</td>
+                  <td>{signal?.strategy || String(row.strategy || "—")}</td>
                   <td>{num(signal?.entry, 2)}</td>
                   <td>{num(signal?.stop, 2)}</td>
                   <td>{num(signal?.target, 2)}</td>
@@ -61,6 +61,7 @@ export default function ScannerPage() {
                     {structure?.order_block ? ` Order block ${structure.order_block.side}.` : ""}
                     {!decision && (signal?.reasons || []).join(" ")}
                     {!signal && rejections.slice(0, 2).map((item) => `${item.strategy}: ${item.reason}`).join(" · ")}
+                    {!signal && typeof row.why === "string" ? ` ${row.why}` : ""}
                   </td>
                 </tr>
               );

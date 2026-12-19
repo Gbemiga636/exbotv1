@@ -10,7 +10,7 @@ type Scan = {
   as_of: string | null;
   sessions: Array<{ name: string; open: boolean; utc: string }>;
   calendar: string;
-  pairs: Array<{ symbol: string; mid: number; bid: number; ask: number; spread_pips: number; abstain: boolean; reason: string }>;
+  pairs: Array<{ symbol: string; mid: number; bid: number; ask: number; spread_pips: number; abstain: boolean; reason: string; strategy?: string; why?: string }>;
 };
 
 export default function ForexPage() {
@@ -28,16 +28,20 @@ export default function ForexPage() {
   async function openBook() {
     setError("");
     try {
-      const book = await api<{ id: string }>("/api/accounts", {
+      const books = await api<Array<{ id: string; market?: string; environment: string }>>("/api/accounts");
+      const existing = books.find((book) => (book.market || "crypto") === "forex" && book.environment === "simulated");
+      if (!existing) throw new Error("No Forex simulated book is available");
+      await api(`/api/accounts/${existing.id}/simulated-balance`, {
         method: "POST",
-        body: JSON.stringify({ environment: "simulated", market: "forex", starting_balance: Number(amount), name: "Forex paper" }),
+        body: JSON.stringify({ amount: Number(amount), currency: "USD" }),
       });
-      desk.setAccountId(book.id);
+      desk.setAccountId(existing.id);
       await desk.refresh();
       client.invalidateQueries({ queryKey: ["markets"] });
-      setMessage("Forex paper book opened. Fills use the reference rate plus spread, not a broker.");
+      client.invalidateQueries({ queryKey: ["modes"] });
+      setMessage("Forex paper balance set. Fills use the reference rate plus spread, not a broker.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not open the book");
+      setError(err instanceof Error ? err.message : "Could not set the Forex balance");
     }
   }
 
@@ -75,7 +79,7 @@ export default function ForexPage() {
         <label className="text-sm">Paper capital
           <input className="field mt-1" value={amount} onChange={(event) => setAmount(event.target.value)} />
         </label>
-        <button className="btn" onClick={openBook}>Open Forex paper book</button>
+        <button className="btn" onClick={openBook}>Set Forex paper balance</button>
         <p className="text-sm text-mute">Selected book: {desk.account ? `${desk.account.name} · ${desk.account.market || "crypto"}` : "none"}</p>
       </section>
       <section className="panel">
@@ -90,7 +94,7 @@ export default function ForexPage() {
       {scan.error && <div className="error">{(scan.error as Error).message}</div>}
       <section className="panel">
         <table className="table">
-          <thead><tr><th>Pair</th><th>Bid</th><th>Ask</th><th>Spread</th><th>Decision</th></tr></thead>
+          <thead><tr><th>Pair</th><th>Bid</th><th>Ask</th><th>Spread</th><th>Strategy</th><th>Why</th></tr></thead>
           <tbody>
             {(scan.data?.pairs || []).map((pair) => (
               <tr key={pair.symbol}>
@@ -98,7 +102,8 @@ export default function ForexPage() {
                 <td>{pair.bid.toFixed(pair.symbol.endsWith("JPY") ? 3 : 5)}</td>
                 <td>{pair.ask.toFixed(pair.symbol.endsWith("JPY") ? 3 : 5)}</td>
                 <td>{pair.spread_pips} pips</td>
-                <td>{pair.abstain ? pair.reason : "Signal"}</td>
+                <td>{pair.strategy || "Stand aside"}</td>
+                <td className="text-xs text-mute">{pair.why || pair.reason}</td>
               </tr>
             ))}
           </tbody>

@@ -21,6 +21,10 @@ export default function StrategiesPage() {
     queryKey: ["research-knowledge"],
     queryFn: () => api<{ items: Array<{ id: string; source: string; status: string; rule: string }>; missing: string[] }>("/api/research/knowledge"),
   });
+  const pairs = useQuery({
+    queryKey: ["strategy-pairs"],
+    queryFn: () => api<{ pairs: Array<{ symbol: string; market: string; strategy: string; why: string }>; note: string }>("/api/strategies/pairs"),
+  });
 
   async function toggle(key: string) {
     await api(`/api/strategies/${key}/toggle`, { method: "POST" });
@@ -34,6 +38,25 @@ export default function StrategiesPage() {
         <p className="text-sm text-mute">Crypto starts with time-series momentum and trend following. A later losing backtest can switch one of them off. Forex and options do not send orders from these rules. Performance is this account&apos;s closed sample, not a promised edge.</p>
       </div>
       {query.error && <div className="error">{(query.error as Error).message}</div>}
+      <section className="panel">
+        <h2 className="mb-2 text-lg">Pair strategies</h2>
+        <p className="mb-3 text-sm text-mute">{pairs.data?.note}</p>
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Market</th><th>Pair</th><th>Strategy</th><th>Why</th></tr></thead>
+            <tbody>
+              {(pairs.data?.pairs || []).map((row) => (
+                <tr key={`${row.market}-${row.symbol}`}>
+                  <td>{row.market}</td>
+                  <td>{row.symbol}</td>
+                  <td>{row.strategy}</td>
+                  <td className="text-xs text-mute">{row.why}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
       <section className="panel space-y-3">
         <h2 className="text-lg">Research notes</h2>
         <p className="text-sm text-mute">These rules are stored as hypotheses. A named trader, a book, or a high win rate is not proof. Confluence price action stays off the live book until a paper sample exists.</p>

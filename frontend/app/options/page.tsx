@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useDesk } from "@/components/Shell";
 import { api } from "@/lib/api";
 
 type Estimate = {
@@ -14,11 +16,47 @@ type Estimate = {
   note: string;
 };
 
+type Scan = {
+  opportunities: Array<{
+    symbol: string;
+    strategy: string;
+    why: string;
+    spot: number | null;
+    model: { premium: number; delta: number; note: string } | null;
+  }>;
+};
+
 export default function OptionsPage() {
+  const desk = useDesk();
+  const client = useQueryClient();
+  const scan = useQuery({ queryKey: ["options-scan"], queryFn: () => api<Scan>("/api/options/scan") });
+  const [amount, setAmount] = useState("1000");
   const [form, setForm] = useState({ spot: "500", strike: "505", days: "30", volatility: "20", rate: "0.04", right: "call", contracts: "1" });
   const [estimate, setEstimate] = useState<Estimate | null>(null);
   const [structureNote, setStructureNote] = useState("");
+  const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+
+  async function setBalance() {
+    setError("");
+    setMessage("");
+    try {
+      const books = await api<Array<{ id: string; market?: string; environment: string }>>("/api/accounts");
+      const existing = books.find((book) => (book.market || "crypto") === "options" && book.environment === "simulated");
+      if (!existing) throw new Error("No options simulated book is available");
+      await api(`/api/accounts/${existing.id}/simulated-balance`, {
+        method: "POST",
+        body: JSON.stringify({ amount: Number(amount), currency: "USD" }),
+      });
+      desk.setAccountId(existing.id);
+      await desk.refresh();
+      client.invalidateQueries({ queryKey: ["markets"] });
+      client.invalidateQueries({ queryKey: ["modes"] });
+      setMessage("Options paper balance set. This book still does not send contract orders.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not set the options balance");
+    }
+  }
 
   function update(key: string, value: string) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -83,6 +121,30 @@ export default function OptionsPage() {
         <h1 className="text-2xl font-medium">Options</h1>
         <p className="text-sm text-mute">Interactive Brokers, Tradier, and tastytrade are not connected. Greeks below are Black-Scholes estimates from the numbers you enter. SPY, QQQ, and IWM are not quoted here.</p>
       </div>
+      <section className="panel flex flex-wrap items-end gap-3">
+        <label className="text-sm">Paper capital
+          <input className="field mt-1" value={amount} onChange={(event) => setAmount(event.target.value)} />
+        </label>
+        <button className="btn" onClick={setBalance}>Set options paper balance</button>
+        <p className="text-sm text-mute">Selected book: {desk.account ? `${desk.account.name} · ${desk.account.market || "crypto"}` : "none"}</p>
+      </section>
+      {message && <p className="text-sm">{message}</p>}
+      <section className="panel">
+        <h2 className="mb-2 text-sm uppercase tracking-[0.14em] text-mute">Underlying scan</h2>
+        <table className="table">
+          <thead><tr><th>Pair</th><th>Spot</th><th>Strategy</th><th>Why</th></tr></thead>
+          <tbody>
+            {(scan.data?.opportunities || []).map((row) => (
+              <tr key={row.symbol}>
+                <td>{row.symbol}</td>
+                <td>{row.spot == null ? "—" : row.spot.toFixed(2)}</td>
+                <td>{row.strategy}</td>
+                <td className="text-xs text-mute">{row.why}{row.model ? ` Model premium ${row.model.premium.toFixed(2)}.` : ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
       <form onSubmit={runEstimate} className="panel grid gap-3 md:grid-cols-4">
         <label className="text-sm">Spot<input className="field mt-1" value={form.spot} onChange={(event) => update("spot", event.target.value)} /></label>
         <label className="text-sm">Strike<input className="field mt-1" value={form.strike} onChange={(event) => update("strike", event.target.value)} /></label>
