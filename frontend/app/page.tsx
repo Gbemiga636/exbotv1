@@ -73,6 +73,7 @@ export default function OverviewPage() {
   const [risk, setRisk] = useState("0.5");
   const [dailyLoss, setDailyLoss] = useState("2");
   const [maxPositions, setMaxPositions] = useState("3");
+  const [lotSize, setLotSize] = useState("1000");
   const [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState<"USD" | "NGN">("USD");
   const query = useQuery({
@@ -205,27 +206,46 @@ export default function OverviewPage() {
     }
   }
 
+  async function saveDeskSettings() {
+    if (!account) return;
+    setPending("settings");
+    setActionError("");
+    try {
+      const forex = (account.market || selected?.market) === "forex";
+      await api("/api/risk", {
+        method: "PUT",
+        body: JSON.stringify({
+          account_id: account.id,
+          risk_per_trade: Number(risk) / 100,
+          max_position_pct: forex ? 1 : 0.1,
+          max_daily_loss_pct: Number(dailyLoss) / 100,
+          max_drawdown_pct: 0.1,
+          max_open_positions: Number(maxPositions),
+          max_leverage: 1,
+          max_portfolio_exposure: forex ? 1 : 0.5,
+          max_correlated_exposure: 0.35,
+          min_reward_risk: 1.3,
+          forex_lot_units: Number(lotSize),
+        }),
+      });
+      await client.invalidateQueries({ queryKey: ["bot"] });
+      await client.invalidateQueries({ queryKey: ["overview"] });
+      refresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "The settings were not saved");
+      throw err;
+    } finally {
+      setPending("");
+    }
+  }
+
   async function setBot(action: "start" | "pause" | "resume" | "stop" | "flatten") {
     if (!account && action !== "stop") return;
     setPending(action);
     setActionError("");
     try {
       if (action === "start" && account) {
-        await api("/api/risk", {
-          method: "PUT",
-          body: JSON.stringify({
-            account_id: account.id,
-            risk_per_trade: Number(risk) / 100,
-            max_position_pct: 0.1,
-            max_daily_loss_pct: Number(dailyLoss) / 100,
-            max_drawdown_pct: 0.1,
-            max_open_positions: Number(maxPositions),
-            max_leverage: 1,
-            max_portfolio_exposure: 0.5,
-            max_correlated_exposure: 0.35,
-            min_reward_risk: 1.3,
-          }),
-        });
+        await saveDeskSettings();
         await api("/api/bot/start", { method: "POST", body: JSON.stringify({ account_id: account.id, timeframe, interval_seconds: Number(intervalSeconds) }) });
       } else if (action === "pause") {
         await api("/api/bot/pause", { method: "POST" });
@@ -337,7 +357,10 @@ export default function OverviewPage() {
             <label className="text-sm">Risk per trade %<input className="field mt-1" value={risk} onChange={(event) => setRisk(event.target.value)} /></label>
             <label className="text-sm">Daily loss %<input className="field mt-1" value={dailyLoss} onChange={(event) => setDailyLoss(event.target.value)} /></label>
             <label className="text-sm">Max positions<input className="field mt-1" value={maxPositions} onChange={(event) => setMaxPositions(event.target.value)} /></label>
+            <label className="text-sm">Forex lot units<input className="field mt-1" value={lotSize} onChange={(event) => setLotSize(event.target.value)} /></label>
           </div>
+          <button className="btn secondary w-fit" disabled={!account || pending !== ""} onClick={saveDeskSettings}>{pending === "settings" ? "Saving" : "Save settings"}</button>
+          <p className="text-xs text-mute">Save settings updates lot size and max positions on the running book. The bot does not need a restart. A $50 book cannot carry a 1,000-unit lot at 1x cash.</p>
           <p className="text-sm text-mute">Open positions {(positions.data || []).length}. Last cycle {when(bot.data?.last_run_at)}. {summary}</p>
           {bot.data?.last_error && <div className="error">{bot.data.last_error}</div>}
           <div className="desk-controls">

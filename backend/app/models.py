@@ -51,6 +51,7 @@ class Account(Base):
     max_daily_loss_pct: Mapped[object] = mapped_column(Money, default="0.02")
     max_drawdown_pct: Mapped[object] = mapped_column(Money, default="0.10")
     max_open_positions: Mapped[int] = mapped_column(Integer, default=3)
+    forex_lot_units: Mapped[object] = mapped_column(Money, default="1000")
     max_leverage: Mapped[object] = mapped_column(Money, default="1")
     max_portfolio_exposure: Mapped[object] = mapped_column(Money, default="0.50")
     max_correlated_exposure: Mapped[object] = mapped_column(Money, default="0.35")

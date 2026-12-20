@@ -53,7 +53,24 @@ class TradingError(Exception):
         self.status_code = status_code
 
 
+def refresh_forex_quote(symbol: str):
+    from app.market_data.service import QUOTES, Quote
+    from app.markets.forex import quote_pair
+    import time
+
+    quote = quote_pair(symbol)
+    QUOTES[symbol] = Quote(symbol, quote["mid"], quote["bid"], quote["ask"], None, None, str(quote["source"]), time.time())
+    return QUOTES[symbol]
+
+
 def _quote_for(symbol: str):
+    from app.markets.forex import PAIRS as FOREX_PAIRS
+
+    if symbol in FOREX_PAIRS:
+        try:
+            return refresh_forex_quote(symbol)
+        except Exception as exc:
+            raise TradingError(str(exc), 503) from exc
     try:
         return get_quote(symbol)
     except MarketDataError as exc:
@@ -65,8 +82,8 @@ def _marks_for(symbols: list[str]) -> dict:
     errors = []
     for symbol in symbols:
         try:
-            quote = get_quote(symbol)
-        except MarketDataError as exc:
+            quote = _quote_for(symbol)
+        except TradingError as exc:
             errors.append(str(exc))
             continue
         marks[symbol] = D(quote.price)
@@ -586,8 +603,8 @@ def protect_positions(db: Session, user: User, account: Account) -> list[str]:
     notes = []
     for position in open_positions(db, account.id):
         try:
-            quote = get_quote(position.symbol)
-        except MarketDataError as exc:
+            quote = _quote_for(position.symbol)
+        except TradingError as exc:
             notes.append(f"{position.symbol}: mark unavailable ({exc})")
             continue
         mark = D(quote.price)
@@ -769,22 +786,7 @@ def run_cycle(db: Session, user: User, account: Account, symbols: list[str], tim
         notes.extend(f"{row['symbol']}: {row['strategy']}. {row['why']}" for row in scan["opportunities"][:3])
         return {"scan": scan, "notes": notes, "placed": None}
     if market == "forex":
-        from app.markets.forex import PAIRS as FOREX_PAIRS
-        from app.markets.forex import quote_pair
-
-        notes = ["Forex bot is scanning reference rates. No order is sent, because a daily rate is not a trade signal."]
-        opportunities = []
-        for symbol in FOREX_PAIRS:
-            try:
-                opportunities.append(quote_pair(symbol))
-            except Exception as exc:
-                notes.append(f"{symbol}: {exc.__class__.__name__}")
-        notes.extend(f"{row['symbol']}: {row.get('strategy', 'Stand aside')}." for row in opportunities[:3])
-        return {
-            "scan": {"opportunities": opportunities, "ranked": [], "errors": [], "timeframe": timeframe},
-            "notes": notes,
-            "placed": None,
-        }
+        return _run_forex_cycle(db, user, account, timeframe, execute)
     notes = protect_positions(db, user, account)
     scan = scan_markets(db, user, account, symbols, timeframe, enabled)
     placed = None
@@ -824,3 +826,104 @@ def run_cycle(db: Session, user: User, account: Account, symbols: list[str], tim
     elif execute:
         notes.append("No playbook matched this regime, so the desk stood aside.")
     return {"scan": scan, "notes": notes, "placed": placed}
+
+
+def _forex_quantity(account: Account, price: Decimal) -> Decimal:
+    lot = D(getattr(account, "forex_lot_units", None) or "1000")
+    if lot <= 0:
+        lot = Decimal("1000")
+    affordable = (D(account.cash) * Decimal("0.98")) / price if price > 0 else ZERO
+    return q(min(lot, affordable)) if affordable > 0 else ZERO
+
+
+def _run_forex_cycle(db: Session, user: User, account: Account, timeframe: str, execute: bool) -> dict:
+    from app.markets.forex import PAIRS as FOREX_PAIRS
+    from app.markets.forex import quote_pair, trade_window
+
+    notes = protect_positions(db, user, account)
+    window = trade_window()
+    notes.append(window["reason"])
+    opportunities = []
+    errors = []
+    from app.markets.forex import reference_rates
+
+    rates = reference_rates()
+    for symbol in FOREX_PAIRS:
+        try:
+            quote = quote_pair(symbol, rates)
+            refresh_forex_quote(symbol)
+            opportunities.append(quote)
+        except Exception as exc:
+            errors.append({"symbol": symbol, "error": str(exc)[:180]})
+            notes.append(f"{symbol}: {exc.__class__.__name__}")
+    ranked = [row for row in opportunities if row.get("signal")]
+    placed = None
+    opened = []
+    if not execute:
+        notes.append("Paused. Open Forex positions are still managed. No new entry was sent.")
+    elif not window["entries_allowed"]:
+        notes.append("No new Forex trade was opened.")
+    elif not ranked:
+        notes.append("No pair had a usable weekday setup, so the Forex book stood aside.")
+    else:
+        for row in ranked:
+            if len(open_positions(db, account.id)) >= int(account.max_open_positions):
+                notes.append("Maximum open Forex positions reached.")
+                break
+            signal = row["signal"]
+            price = D(row["ask"] if signal["side"] == "long" else row["bid"])
+            quantity = _forex_quantity(account, price)
+            if quantity <= 0:
+                notes.append(f"{row['symbol']}: cash cannot cover the saved lot size.")
+                continue
+            side = "buy" if signal["side"] == "long" else "sell"
+            try:
+                order = place_order(
+                    db,
+                    user,
+                    account_id=account.id,
+                    symbol=row["symbol"],
+                    side=side,
+                    order_type="market",
+                    quantity=quantity,
+                    price=None,
+                    stop_loss=D(signal["stop"]),
+                    take_profit=D(signal["target"]),
+                    strategy=signal["strategy"],
+                    reason=row["reason"],
+                    regime="forex_session",
+                )
+            except TradingError as exc:
+                if "risk sizing" in str(exc).lower() or "maximum quantity" in str(exc).lower():
+                    try:
+                        order = place_order(
+                            db,
+                            user,
+                            account_id=account.id,
+                            symbol=row["symbol"],
+                            side=side,
+                            order_type="market",
+                            quantity=None,
+                            price=None,
+                            stop_loss=D(signal["stop"]),
+                            take_profit=D(signal["target"]),
+                            strategy=signal["strategy"],
+                            reason=row["reason"],
+                            regime="forex_session",
+                        )
+                    except TradingError as retry_exc:
+                        notes.append(f"{row['symbol']}: {retry_exc}")
+                        continue
+                else:
+                    notes.append(f"{row['symbol']}: {exc}")
+                    continue
+            opened.append({"id": order.id, "status": order.status, "symbol": order.symbol})
+            notes.append(f"{row['symbol']}: paper {side} {order.quantity} units. Not a broker fill.")
+        if opened:
+            placed = opened[-1]
+            notes.append(f"Opened {len(opened)} Forex paper position{'s' if len(opened) != 1 else ''}.")
+    return {
+        "scan": {"opportunities": opportunities, "ranked": ranked, "errors": errors, "timeframe": timeframe},
+        "notes": notes,
+        "placed": placed,
+    }

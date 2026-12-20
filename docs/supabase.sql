@@ -275,3 +275,4 @@ grant usage on schema exbot to postgres;
 
 alter table exbot.accounts add column if not exists market varchar(16) not null default 'crypto';
 alter table exbot.accounts add column if not exists display_currency varchar(8) not null default 'USD';
+alter table exbot.accounts add column if not exists forex_lot_units varchar(48) not null default '1000';

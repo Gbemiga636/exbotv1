@@ -30,7 +30,7 @@ from app.market_data.service import (
     klines_payload,
 )
 from app.markets.forex import PAIRS as FOREX_PAIRS
-from app.markets.forex import quote_pair, reference_rates, sessions, usd_ngn
+from app.markets.forex import quote_pair, reference_rates, sessions, trade_window, usd_ngn
 from app.markets.options import defined_risk, estimate_contract, scan_underlyings
 from app.models import (
     Account,
@@ -147,7 +147,8 @@ class OrderBody(BaseModel):
 class RiskBody(BaseModel):
     account_id: str
     risk_per_trade: float = Field(gt=0, le=0.02)
-    max_position_pct: float = Field(gt=0, le=0.5)
+    max_position_pct: float = Field(gt=0, le=1)
+    forex_lot_units: float | None = Field(default=None, gt=0, le=100000)
     max_daily_loss_pct: float = Field(gt=0, le=0.2)
     max_drawdown_pct: float = Field(gt=0, le=0.5)
     max_open_positions: int = Field(ge=1, le=10)
@@ -266,6 +267,7 @@ def _money_account(account: Account, snap: dict | None = None) -> dict:
         "max_daily_loss_pct": f(account.max_daily_loss_pct),
         "max_drawdown_pct": f(account.max_drawdown_pct),
         "max_open_positions": account.max_open_positions,
+        "forex_lot_units": f(getattr(account, "forex_lot_units", None) or 1000),
         "max_leverage": f(account.max_leverage),
         "max_portfolio_exposure": f(account.max_portfolio_exposure),
         "max_correlated_exposure": f(account.max_correlated_exposure),
@@ -307,10 +309,12 @@ def _marked(db: Session, account: Account) -> dict:
     from app.market_data.service import get_quote
 
     marks = {}
+    from app.services.trading import _quote_for
+
     for pos in positions:
         try:
-            marks[pos.symbol] = D(get_quote(pos.symbol).price)
-        except MarketDataError:
+            marks[pos.symbol] = D(_quote_for(pos.symbol).price)
+        except Exception:
             continue
     return refresh_account(db, account, positions, marks)
 
@@ -332,6 +336,10 @@ def _open_simulated_book(db: Session, user: User, market: str, name: str, balanc
         equity_peak=q(balance),
         day_start_equity=q(balance),
         day_key=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        allow_short=market == "forex",
+        max_position_pct=q("1") if market == "forex" else q("0.10"),
+        max_portfolio_exposure=q("1") if market == "forex" else q("0.50"),
+        forex_lot_units=q("1000"),
     )
     db.add(account)
     db.flush()
@@ -346,6 +354,14 @@ def _ensure_market_books(db: Session, user: User) -> None:
     for row in rows:
         if row.environment == "simulated" and (getattr(row, "market", None) or "crypto") == "crypto" and row.name == "Simulated":
             row.name = "Crypto simulated"
+        if row.environment == "simulated" and (getattr(row, "market", None) or "crypto") == "forex":
+            row.allow_short = True
+            if D(row.max_position_pct) <= D("0.10"):
+                row.max_position_pct = q("1")
+            if D(row.max_portfolio_exposure) <= D("0.50"):
+                row.max_portfolio_exposure = q("1")
+            if not getattr(row, "forex_lot_units", None):
+                row.forex_lot_units = q("1000")
     if "crypto" not in present:
         _open_simulated_book(db, user, "crypto", "Crypto simulated")
     if "forex" not in present:
@@ -486,6 +502,10 @@ def create_account(body: AccountBody, request: Request, user: User = Depends(cur
         day_start_equity=balance,
         day_key=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         live_authorized=False,
+        allow_short=market == "forex",
+        max_position_pct=q("1") if market == "forex" else q("0.10"),
+        max_portfolio_exposure=q("1") if market == "forex" else q("0.50"),
+        forex_lot_units=q("1000"),
     )
     db.add(account)
     db.flush()
@@ -919,7 +939,7 @@ def start_bot(body: BotBody, user: User = Depends(current_user), db: Session = D
         _enable_crypto_bot(db, user)
     note = "Scanning the crypto watchlist. A cycle takes the single best signal that clears risk, then exits at the stop, the target, or the trailed stop."
     if market == "forex":
-        note = "This Forex book is scanning each pair. It will not send an order."
+        note = "This Forex book paper-trades weekday London and New York hours. Weekends and night hours stay closed. Fills are not broker fills."
     elif market == "options":
         note = "This options book is scanning model contracts. It will not send an order."
     elif account.environment == "demo":
@@ -944,7 +964,7 @@ def start_bot(body: BotBody, user: User = Depends(current_user), db: Session = D
         state.last_run_at = utcnow()
     audit(db, user.id, "bot_started", f"{account.environment} {market}")
     db.commit()
-    return {"running": True, "environment": account.environment, "market": market, "executes_orders": market == "crypto", "note": note}
+    return {"running": True, "environment": account.environment, "market": market, "executes_orders": market == "crypto" or (market == "forex" and account.environment == "simulated"), "note": note}
 
 
 @router.post("/bot/stop")
@@ -1032,6 +1052,8 @@ def save_risk(body: RiskBody, request: Request, user: User = Depends(current_use
     account.max_portfolio_exposure = q(body.max_portfolio_exposure)
     account.max_correlated_exposure = q(body.max_correlated_exposure)
     account.min_reward_risk = q(body.min_reward_risk)
+    if body.forex_lot_units is not None:
+        account.forex_lot_units = q(body.forex_lot_units)
     account.risk_configured = True
     audit(db, user.id, "risk_saved", account.id, client_ip(request))
     db.commit()
@@ -1663,7 +1685,7 @@ def trading_modes(user: User = Depends(current_user), db: Session = Depends(get_
         elif environment == "live" and book is not None and not book.live_authorized:
             reason = "Arm this live book with ENABLE LIVE TRADING before the bot can start."
         elif market == "forex":
-            reason = "Forex simulation can start. It scans each pair and does not send an order."
+            reason = "Forex simulation can start. It paper-trades weekday London and New York hours, and it stays flat on weekends and at night."
         elif market == "options":
             reason = "Options simulation can start. It prices model contracts and does not send an order."
         running = bool(state and state.running and book and state.account_id == book.id and not getattr(state, "paused", False))
@@ -1749,6 +1771,7 @@ def forex_scan(user: User = Depends(current_user)):
         "sessions": sessions(),
         "pairs": [quote_pair(symbol, rates) for symbol in FOREX_PAIRS],
         "calendar": "Economic releases and central-bank decisions are not connected, so none are treated as a trade signal.",
+        "window": trade_window(),
     }
 
 

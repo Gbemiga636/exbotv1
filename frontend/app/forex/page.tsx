@@ -10,6 +10,7 @@ type Scan = {
   as_of: string | null;
   sessions: Array<{ name: string; open: boolean; utc: string }>;
   calendar: string;
+  window?: { entries_allowed: boolean; reason: string };
   pairs: Array<{ symbol: string; mid: number; bid: number; ask: number; spread_pips: number; abstain: boolean; reason: string; strategy?: string; why?: string }>;
 };
 
@@ -19,7 +20,7 @@ export default function ForexPage() {
   const scan = useQuery({ queryKey: ["forex-scan"], queryFn: () => api<Scan>("/api/forex/scan") });
   const [amount, setAmount] = useState("10000");
   const [symbol, setSymbol] = useState("EUR/USD");
-  const [quantity, setQuantity] = useState("100");
+  const [quantity, setQuantity] = useState("1000");
   const [stop, setStop] = useState("1.07");
   const [target, setTarget] = useState("1.10");
   const [message, setMessage] = useState("");
@@ -89,7 +90,8 @@ export default function ForexPage() {
             <span key={session.name} className={`pill ${session.open ? "demo" : ""}`}>{session.name} {session.open ? "open" : "closed"} {session.utc}</span>
           ))}
         </div>
-        <p className="mt-3 text-sm text-mute">{scan.data?.calendar}</p>
+        <p className="mt-3 text-sm text-mute">{scan.data?.window?.reason}</p>
+        <p className="mt-2 text-sm text-mute">{scan.data?.calendar} Paper fills use the daily reference rate. This is not a broker and not a promise of profit.</p>
       </section>
       {scan.error && <div className="error">{(scan.error as Error).message}</div>}
       <section className="panel">

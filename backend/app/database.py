@@ -114,6 +114,9 @@ def ensure_schema() -> None:
     if "display_currency" not in columns:
         with ENGINE.begin() as connection:
             connection.execute(text("ALTER TABLE accounts ADD COLUMN display_currency VARCHAR(8) NOT NULL DEFAULT 'USD'"))
+    if "forex_lot_units" not in columns:
+        with ENGINE.begin() as connection:
+            connection.execute(text("ALTER TABLE accounts ADD COLUMN forex_lot_units VARCHAR(48) NOT NULL DEFAULT '1000'"))
     if inspector.has_table("bot_states"):
         bot_columns = {column["name"] for column in inspector.get_columns("bot_states")}
         dialect = ENGINE.dialect.name

@@ -55,7 +55,7 @@ def test_desk_has_three_paper_books_and_bot_start_is_honest(client, auth):
     forex = next(row for row in books.json() if row["market"] == "forex" and row["environment"] == "simulated")
     started = client.post("/api/bot/start", json={"account_id": forex["id"], "timeframe": "15m", "interval_seconds": 60})
     assert started.status_code == 200, started.text
-    assert started.json()["executes_orders"] is False
+    assert started.json()["executes_orders"] is True
     status = client.get("/api/bot/status")
     assert status.json()["running"] is True
     assert status.json()["last_run_at"]
@@ -79,8 +79,10 @@ def test_forex_scan_abstains_and_paper_order_is_not_a_broker_fill(client, auth):
     scan = client.get("/api/forex/scan")
     assert scan.status_code == 200, scan.text
     assert scan.json()["source"] == "fixture"
-    assert all(pair["abstain"] and pair["signal"] is None for pair in scan.json()["pairs"])
     assert all(pair.get("strategy") and pair.get("why") for pair in scan.json()["pairs"])
+    assert "window" in scan.json()
+    if not scan.json()["window"]["entries_allowed"]:
+        assert all(pair["abstain"] and pair["signal"] is None for pair in scan.json()["pairs"])
     blocked = client.post("/api/accounts", json={"environment": "live", "market": "forex", "starting_balance": 10000, "exchange": "oanda"})
     assert blocked.status_code == 400
     opened = client.post("/api/accounts", json={"environment": "simulated", "market": "forex", "starting_balance": 10000, "name": "Forex paper"})
@@ -174,3 +176,74 @@ def test_forex_and_options_balance_of_fifty_replaces_the_opening_thousand(client
     assert options_scan.status_code == 200, options_scan.text
     assert options_scan.json()["opportunities"]
     assert all(row["abstain"] for row in options_scan.json()["opportunities"])
+
+
+def test_forex_weekend_blocks_entries_and_weekday_can_open_several_paper_positions(client, auth, monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.markets import forex as forex_market
+
+    books = client.get("/api/accounts").json()
+    forex = next(row for row in books if row["market"] == "forex" and row["environment"] == "simulated")
+    sunday = datetime(2026, 12, 20, 14, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(forex_market, "trade_window", lambda now=None: {
+        "entries_allowed": False,
+        "weekend": True,
+        "night": False,
+        "preferred": False,
+        "reason": "Forex is closed for the weekend. No new trade is opened.",
+        "utc_hour": 14,
+        "weekday": 6,
+    })
+    weekend = client.post(f"/api/bot/cycle?account_id={forex['id']}&execute=true&timeframe=15m")
+    assert weekend.status_code == 200, weekend.text
+    assert weekend.json()["placed"] is None
+    assert any("weekend" in note.lower() for note in weekend.json()["notes"])
+
+    monkeypatch.setattr(forex_market, "trade_window", lambda now=None: {
+        "entries_allowed": True,
+        "weekend": False,
+        "night": False,
+        "preferred": True,
+        "reason": "London and New York overlap. This is the preferred weekday window.",
+        "utc_hour": 14,
+        "weekday": 2,
+    })
+    saved = client.put("/api/risk", json={
+        "account_id": forex["id"],
+        "risk_per_trade": 0.005,
+        "max_position_pct": 1,
+        "max_daily_loss_pct": 0.02,
+        "max_drawdown_pct": 0.1,
+        "max_open_positions": 3,
+        "max_leverage": 1,
+        "max_portfolio_exposure": 1,
+        "max_correlated_exposure": 0.35,
+        "min_reward_risk": 1.3,
+        "forex_lot_units": 400,
+    })
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["forex_lot_units"] == 400
+    weekday = client.post(f"/api/bot/cycle?account_id={forex['id']}&execute=true&timeframe=15m")
+    assert weekday.status_code == 200, weekday.text
+    positions = client.get(f"/api/portfolio/positions?account_id={forex['id']}")
+    assert positions.status_code == 200, positions.text
+    assert 1 <= len(positions.json()) <= 3
+    assert all(float(row["quantity"]) <= 400 for row in positions.json())
+    again = client.put("/api/risk", json={
+        "account_id": forex["id"],
+        "risk_per_trade": 0.005,
+        "max_position_pct": 1,
+        "max_daily_loss_pct": 0.02,
+        "max_drawdown_pct": 0.1,
+        "max_open_positions": 4,
+        "max_leverage": 1,
+        "max_portfolio_exposure": 1,
+        "max_correlated_exposure": 0.35,
+        "min_reward_risk": 1.3,
+        "forex_lot_units": 800,
+    })
+    assert again.status_code == 200, again.text
+    assert again.json()["forex_lot_units"] == 800
+    assert again.json()["max_open_positions"] == 4
+    _ = sunday
