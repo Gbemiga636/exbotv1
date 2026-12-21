@@ -11,6 +11,25 @@ from app.money import D, ZERO, f, q
 from app.portfolio.ledger import record_equity_point
 
 
+def _mark_notional(symbol: str, quantity: Decimal, mark: Decimal) -> Decimal:
+    from app.markets.forex import PAIRS as FOREX_PAIRS
+    from app.markets.forex import usd_notional
+
+    if symbol in FOREX_PAIRS:
+        return usd_notional(symbol, quantity, mark)
+    return quantity * mark
+
+
+def _mark_pnl(symbol: str, side: str, entry: Decimal, mark: Decimal, quantity: Decimal) -> Decimal:
+    from app.markets.forex import PAIRS as FOREX_PAIRS
+    from app.markets.forex import usd_pnl
+
+    if symbol in FOREX_PAIRS:
+        return usd_pnl(symbol, side, entry, mark, quantity)
+    move = (mark - entry) if side == "long" else (entry - mark)
+    return move * quantity
+
+
 def audit(db: Session, user_id: str, action: str, detail: str, ip: str = "") -> None:
     db.add(AuditLog(user_id=user_id or "", action=action, detail=detail[:2000], ip=ip or ""))
 
@@ -54,12 +73,12 @@ def portfolio_snapshot(account, positions: list[Position], marks: dict[str, Deci
             missing.append(pos.symbol)
             upnl = None
         elif pos.side == "long":
-            long_value += D(pos.quantity) * mark
-            upnl = (mark - D(pos.entry_price)) * D(pos.quantity)
+            long_value += _mark_notional(pos.symbol, D(pos.quantity), mark)
+            upnl = _mark_pnl(pos.symbol, "long", D(pos.entry_price), mark, D(pos.quantity))
             unrealized += upnl
         else:
-            short_liability += D(pos.quantity) * mark
-            upnl = (D(pos.entry_price) - mark) * D(pos.quantity)
+            short_liability += _mark_notional(pos.symbol, D(pos.quantity), mark)
+            upnl = _mark_pnl(pos.symbol, "short", D(pos.entry_price), mark, D(pos.quantity))
             unrealized += upnl
         rows.append(
             {

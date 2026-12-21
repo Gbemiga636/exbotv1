@@ -1,0 +1,26 @@
+name: Keep API awake
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Ping keepalive until the free host answers
+        run: |
+          url="https://exbot-api.onrender.com/api/keepalive"
+          for attempt in 1 2 3 4 5; do
+            body="$(curl -fsS --max-time 90 -X GET "$url" || true)"
+            if [ "$body" = "ok" ]; then
+              echo "keepalive ok on attempt $attempt"
+              exit 0
+            fi
+            echo "attempt $attempt did not get ok"
+            sleep 20
+          done
+          echo "keepalive failed after retries"
+          exit 1

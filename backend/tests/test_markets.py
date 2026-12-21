@@ -75,6 +75,42 @@ def test_desk_has_three_paper_books_and_bot_start_is_honest(client, auth):
     assert "order_book_imbalance" not in enabled
 
 
+def test_forex_usd_notional_keeps_usdjpy_cash_in_dollars():
+    from decimal import Decimal
+
+    from app.markets.forex import usd_notional, usd_pnl
+
+    assert usd_notional("EUR/USD", Decimal("1000"), Decimal("1.08")) == Decimal("1080.00")
+    assert usd_notional("USD/JPY", Decimal("1000"), Decimal("155")) == Decimal("1000")
+    pnl = usd_pnl("USD/JPY", "long", Decimal("155"), Decimal("155.30"), Decimal("1000"))
+    assert Decimal("1.9") < pnl < Decimal("2.0")
+
+
+def test_usdjpy_paper_order_locks_dollar_notional_not_yen_price(client, auth):
+    opened = client.post("/api/accounts", json={"environment": "simulated", "market": "forex", "starting_balance": 5000, "name": "Forex yen paper"})
+    assert opened.status_code == 200, opened.text
+    book = opened.json()
+    before = book["cash"]
+    order = client.post(
+        "/api/forex/orders",
+        json={"account_id": book["id"], "symbol": "USD/JPY", "side": "buy", "quantity": 1000, "stop_loss": 154.80, "take_profit": 155.30},
+    )
+    assert order.status_code == 200, order.text
+    assert order.json()["status"] == "filled"
+    after = next(row for row in client.get("/api/accounts").json() if row["id"] == book["id"])
+    spent = float(before) - float(after["cash"])
+    assert 990 < spent < 1020
+    positions = client.get(f"/api/portfolio/positions?account_id={book['id']}")
+    assert positions.status_code == 200, positions.text
+    assert positions.json()[0]["symbol"] == "USD/JPY"
+    overview = client.get(f"/api/portfolio/overview?account_id={book['id']}")
+    assert overview.status_code == 200, overview.text
+    equity = overview.json()["account"]["equity"]
+    assert equity is not None
+    assert 4900 < float(equity) < 5100
+    assert overview.json()["account"]["missing_marks"] == []
+
+
 def test_forex_scan_abstains_and_paper_order_is_not_a_broker_fill(client, auth):
     scan = client.get("/api/forex/scan")
     assert scan.status_code == 200, scan.text

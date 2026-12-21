@@ -1,6 +1,6 @@
 # Render Blueprint. Secrets are entered in the dashboard, not stored here.
 # Free web services sleep after 15 minutes without inbound traffic.
-# Keep only exbot-api awake with an external ping to /api/keepalive every 10 minutes.
+# Keep only exbot-api awake with GET /api/keepalive every 10 minutes. HEAD also returns 200.
 # Do not keep both free services awake all month: the workspace has 750 free hours.
 services:
   - type: web

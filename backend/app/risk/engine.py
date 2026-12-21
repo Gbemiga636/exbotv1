@@ -37,7 +37,7 @@ def _positions_exposure(positions: list[dict]) -> tuple[Decimal, Decimal, Decima
     gross = ZERO
     beta = ZERO
     for pos in positions:
-        notional = D(pos["quantity"]) * D(pos["mark"])
+        notional = D(pos.get("notional") if pos.get("notional") is not None else D(pos["quantity"]) * D(pos["mark"]))
         gross += abs(notional)
         if pos["symbol"] in MAJOR_BETA:
             beta += abs(notional)
@@ -119,11 +119,12 @@ def evaluate_order(
             return RiskDecision(False, [f"Daily loss {daily_loss:.2%} has reached the {_pct(account.max_daily_loss_pct)} limit"])
 
     risk_budget = equity * D(account.risk_per_trade)
-    per_unit = abs(entry - stop)
+    per_unit = _unit_risk(symbol, entry, stop)
     qty = risk_budget / per_unit if per_unit > 0 else ZERO
     max_notional = equity * D(account.max_position_pct)
-    if entry > 0:
-        qty = min(qty, max_notional / entry)
+    unit_notional = _unit_notional(symbol, entry)
+    if unit_notional > 0:
+        qty = min(qty, max_notional / unit_notional)
     if requested_qty is not None:
         if requested_qty <= 0:
             return RiskDecision(False, ["Quantity must be positive"])
@@ -131,7 +132,7 @@ def evaluate_order(
             return RiskDecision(False, [f"Quantity exceeds risk sizing. Maximum quantity is {q(qty)}"])
         qty = requested_qty
 
-    notional = qty * entry
+    notional = qty * unit_notional
     if notional <= 0:
         return RiskDecision(False, ["Sized quantity is zero"])
     if equity > 0 and notional / equity > D(account.max_position_pct) * Decimal("1.001"):
@@ -164,6 +165,28 @@ def evaluate_order(
         return RiskDecision(False, reasons)
 
     return RiskDecision(True, ["Risk checks passed"], q(qty), q(notional))
+
+
+def _unit_notional(symbol: str, price: Decimal) -> Decimal:
+    from app.markets.forex import PAIRS, usd_notional
+
+    if symbol in PAIRS:
+        try:
+            return usd_notional(symbol, Decimal("1"), price)
+        except Exception:
+            return price
+    return price
+
+
+def _unit_risk(symbol: str, entry: Decimal, stop: Decimal) -> Decimal:
+    from app.markets.forex import PAIRS, usd_pnl
+
+    if symbol in PAIRS:
+        try:
+            return abs(usd_pnl(symbol, "long", D(entry), D(stop), Decimal("1")))
+        except Exception:
+            return abs(D(entry) - D(stop))
+    return abs(D(entry) - D(stop))
 
 
 def _pct(value) -> str:

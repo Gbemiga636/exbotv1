@@ -53,7 +53,7 @@ If you create a Docker web service by hand, Render looks for `Dockerfile` at the
 
 Render Free sleeps a web service after 15 minutes without inbound traffic, and that stops the bot loop. Free also has no persistent disk, so the ledger must stay on Supabase. One always-awake free service uses about 720 to 744 of the 750 monthly free hours, so keep only `exbot-api` awake. Let `exbot-web` sleep; the bot runs in the API process.
 
-To keep the API awake on Free, create a free cron at [cron-job.org](https://cron-job.org) that requests `https://YOUR-API.onrender.com/api/keepalive` every 10 minutes. That is a best-effort workaround, not a guarantee. Render can still restart, rebuild, or suspend a free service. A paid instance is the reliable 24/7 option.
+To keep the API awake on Free, create a free cron at [cron-job.org](https://cron-job.org) that sends **GET** `https://exbot-api.onrender.com/api/keepalive` every 10 minutes. The reply is the plain text `ok`. HEAD also returns 200. cron-job.org waits only 30 seconds and disables a job after more than 25 failed runs. A sleeping Render Free service can take about 50 seconds to wake, which counts as a timeout. If the job was disabled, open it on cron-job.org, confirm the method is GET, and enable it again. This repo also has a GitHub Action that pings the same URL every 10 minutes and waits up to 90 seconds, with retries, so a cold start can still succeed. That is a best-effort workaround, not a guarantee. Render can still restart, rebuild, or suspend a free service. A paid instance is the reliable 24/7 option. The bot loop runs only while `exbot-api` is awake, and only after Start bot is on for the chosen book.
 
 Redis can stay off. Health will report it unavailable, and the app continues.
 

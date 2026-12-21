@@ -37,6 +37,51 @@ def pip_size(symbol: str) -> Decimal:
     return Decimal("0.01") if symbol.endswith("JPY") else Decimal("0.0001")
 
 
+def usd_notional(symbol: str, quantity: Decimal, price: Decimal, rates: dict | None = None) -> Decimal:
+    """Dollar value of a Forex quantity. USD-base pairs lock the USD amount, not quantity times the quote."""
+    symbol = symbol.upper()
+    quantity = Decimal(str(quantity))
+    price = Decimal(str(price))
+    if "/" not in symbol or price <= 0:
+        return quantity * price
+    base, quote = symbol.split("/", 1)
+    if quote == "USD":
+        return quantity * price
+    if base == "USD":
+        return quantity
+    rates = rates or reference_rates()
+    usd_per_base = rates["pairs"].get(f"{base}/USD")
+    if usd_per_base:
+        return quantity * usd_per_base
+    return quantity * price
+
+
+def usd_pnl(symbol: str, side: str, entry: Decimal, exit_price: Decimal, quantity: Decimal, rates: dict | None = None) -> Decimal:
+    """Convert a Forex price move into dollars."""
+    symbol = symbol.upper()
+    quantity = Decimal(str(quantity))
+    entry = Decimal(str(entry))
+    exit_price = Decimal(str(exit_price))
+    move = (exit_price - entry) if side == "long" else (entry - exit_price)
+    if "/" not in symbol:
+        return move * quantity
+    base, quote = symbol.split("/", 1)
+    quote_pnl = move * quantity
+    if quote == "USD":
+        return quote_pnl
+    if base == "USD":
+        return quote_pnl / exit_price if exit_price else quote_pnl
+    rates = rates or reference_rates()
+    usd_per_quote = rates["pairs"].get(f"{quote}/USD")
+    if usd_per_quote:
+        return quote_pnl * usd_per_quote
+    if quote == "JPY":
+        usdjpy = rates["pairs"].get("USD/JPY")
+        if usdjpy:
+            return quote_pnl / usdjpy
+    return quote_pnl
+
+
 def spread_pips(symbol: str) -> Decimal:
     return Decimal("1.2") if symbol in MAJORS else Decimal("2.5")
 

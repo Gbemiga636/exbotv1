@@ -154,8 +154,33 @@ def _risk_positions(positions: list[Position], marks: dict[str, Decimal]) -> lis
     rows = []
     for pos in positions:
         mark = marks.get(pos.symbol, D(pos.entry_price))
-        rows.append({"symbol": pos.symbol, "quantity": D(pos.quantity), "mark": mark, "status": "open"})
+        row = {"symbol": pos.symbol, "quantity": D(pos.quantity), "mark": mark, "status": "open"}
+        from app.markets.forex import PAIRS as FOREX_PAIRS
+        from app.markets.forex import usd_notional
+
+        if pos.symbol in FOREX_PAIRS:
+            row["notional"] = usd_notional(pos.symbol, D(pos.quantity), mark)
+        rows.append(row)
     return rows
+
+
+def _trade_notional(symbol: str, quantity: Decimal, price: Decimal) -> Decimal:
+    from app.markets.forex import PAIRS as FOREX_PAIRS
+    from app.markets.forex import usd_notional
+
+    if symbol in FOREX_PAIRS:
+        return usd_notional(symbol, D(quantity), D(price))
+    return D(quantity) * D(price)
+
+
+def _trade_pnl(symbol: str, side: str, entry: Decimal, exit_price: Decimal, quantity: Decimal) -> Decimal:
+    from app.markets.forex import PAIRS as FOREX_PAIRS
+    from app.markets.forex import usd_pnl
+
+    if symbol in FOREX_PAIRS:
+        return usd_pnl(symbol, side, D(entry), D(exit_price), D(quantity))
+    move = (D(exit_price) - D(entry)) if side == "long" else (D(entry) - D(exit_price))
+    return move * D(quantity)
 
 
 def apply_fill(db: Session, account: Account, order: Order, fill_qty: Decimal, fill_price: Decimal, fee: Decimal) -> Position | None:
@@ -184,12 +209,13 @@ def apply_fill(db: Session, account: Account, order: Order, fill_qty: Decimal, f
             raise TradingError("Fill is larger than the open position. The remainder was not reversed.")
         close_qty = min(delta, D(closing.quantity))
         entry_fee = D(closing.fees) * close_qty / D(closing.quantity)
+        close_notional = _trade_notional(order.symbol, close_qty, price)
         if closing.side == "long":
-            gross = (price - D(closing.entry_price)) * close_qty
-            post(db, account, close_qty * price, "trade_notional", f"Sell {order.symbol}", order.id)
+            gross = _trade_pnl(order.symbol, "long", D(closing.entry_price), price, close_qty)
+            post(db, account, close_notional, "trade_notional", f"Sell {order.symbol}", order.id)
         else:
-            gross = (D(closing.entry_price) - price) * close_qty
-            post(db, account, -(close_qty * price), "trade_notional", f"Buy to cover {order.symbol}", order.id)
+            gross = _trade_pnl(order.symbol, "short", D(closing.entry_price), price, close_qty)
+            post(db, account, -close_notional, "trade_notional", f"Buy to cover {order.symbol}", order.id)
         if fee_delta != 0:
             post(db, account, -fee_delta, "fee", f"Fee {order.symbol}", order.id)
         net = gross - entry_fee - fee_delta
@@ -223,10 +249,11 @@ def apply_fill(db: Session, account: Account, order: Order, fill_qty: Decimal, f
         existing.quantity = q(new_qty)
         existing.fees = q(D(existing.fees) + fee_delta)
         existing.initial_risk = q(abs(D(existing.entry_price) - D(order.stop_loss)) * new_qty)
+        open_notional = _trade_notional(order.symbol, delta, price)
         post(
             db,
             account,
-            delta * price if side == "short" else -(delta * price),
+            open_notional if side == "short" else -open_notional,
             "trade_notional",
             f"Open {side} {order.symbol}",
             order.id,
@@ -235,7 +262,8 @@ def apply_fill(db: Session, account: Account, order: Order, fill_qty: Decimal, f
             post(db, account, -fee_delta, "fee", f"Fee {order.symbol}", order.id)
         return existing
 
-    post(db, account, delta * price if side == "short" else -(delta * price), "trade_notional", f"Open {side} {order.symbol}", order.id)
+    open_notional = _trade_notional(order.symbol, delta, price)
+    post(db, account, open_notional if side == "short" else -open_notional, "trade_notional", f"Open {side} {order.symbol}", order.id)
     if fee_delta != 0:
         post(db, account, -fee_delta, "fee", f"Fee {order.symbol}", order.id)
     stop = D(order.stop_loss)
@@ -529,7 +557,7 @@ def _simulate(db: Session, account: Account, order: Order, quote) -> None:
             order.status = "rejected"
             order.reject_reason = "Order book had no usable depth"
             return
-        fee = q(filled * avg * D(account.fee_rate))
+        fee = q(_trade_notional(order.symbol, filled, avg) * D(account.fee_rate))
         apply_fill(db, account, order, filled, avg, fee)
         if D(order.filled_qty) < D(order.quantity):
             order.status = "partially_filled"
@@ -543,7 +571,7 @@ def _simulate(db: Session, account: Account, order: Order, quote) -> None:
             fill = min(fill, D(order.price))
         else:
             fill = max(fill, D(order.price))
-    fee = q(D(order.quantity) * fill * D(account.fee_rate))
+    fee = q(_trade_notional(order.symbol, D(order.quantity), fill) * D(account.fee_rate))
     apply_fill(db, account, order, D(order.quantity), fill, fee)
 
 
@@ -612,7 +640,7 @@ def protect_positions(db: Session, user: User, account: Account) -> list[str]:
             excursion = mark - D(position.entry_price)
         else:
             excursion = D(position.entry_price) - mark
-        favorable = excursion * D(position.quantity)
+        favorable = _trade_pnl(position.symbol, position.side, D(position.entry_price), mark, D(position.quantity))
         if favorable > D(position.mfe or 0):
             position.mfe = q(favorable)
         if favorable < 0 and abs(favorable) > D(position.mae or 0):
@@ -828,11 +856,14 @@ def run_cycle(db: Session, user: User, account: Account, symbols: list[str], tim
     return {"scan": scan, "notes": notes, "placed": placed}
 
 
-def _forex_quantity(account: Account, price: Decimal) -> Decimal:
+def _forex_quantity(account: Account, symbol: str, price: Decimal) -> Decimal:
+    from app.markets.forex import usd_notional
+
     lot = D(getattr(account, "forex_lot_units", None) or "1000")
     if lot <= 0:
         lot = Decimal("1000")
-    affordable = (D(account.cash) * Decimal("0.98")) / price if price > 0 else ZERO
+    unit = usd_notional(symbol, Decimal("1"), price)
+    affordable = (D(account.cash) * Decimal("0.98")) / unit if unit > 0 else ZERO
     return q(min(lot, affordable)) if affordable > 0 else ZERO
 
 
@@ -872,7 +903,7 @@ def _run_forex_cycle(db: Session, user: User, account: Account, timeframe: str, 
                 break
             signal = row["signal"]
             price = D(row["ask"] if signal["side"] == "long" else row["bid"])
-            quantity = _forex_quantity(account, price)
+            quantity = _forex_quantity(account, row["symbol"], price)
             if quantity <= 0:
                 notes.append(f"{row['symbol']}: cash cannot cover the saved lot size.")
                 continue

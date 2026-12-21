@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -419,10 +420,10 @@ def health():
     return health_payload()
 
 
-@router.get("/keepalive")
+@router.api_route("/keepalive", methods=["GET", "HEAD"])
 def keepalive():
     """Cheap inbound ping so a free host can stay awake. This does not trade."""
-    return {"status": "ok"}
+    return PlainTextResponse("ok")
 
 
 @router.post("/auth/register")

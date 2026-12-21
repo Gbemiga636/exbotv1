@@ -133,7 +133,9 @@ def test_api_simulation_flow(client, auth):
     health = client.get("/api/health")
     keepalive = client.get("/api/keepalive")
     assert keepalive.status_code == 200
-    assert keepalive.json()["status"] == "ok"
+    assert keepalive.text == "ok"
+    head = client.head("/api/keepalive")
+    assert head.status_code == 200
     assert health.status_code == 200
     assert health.json()["live_trading_enabled"] is False
     assert health.json()["database"] == "ok"
