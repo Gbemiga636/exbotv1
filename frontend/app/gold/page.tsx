@@ -1,10 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDesk } from "@/components/Shell";
 import { api } from "@/lib/api";
-import { shown, signed, tone } from "@/lib/format";
+import { shown, signed, tone, when } from "@/lib/format";
 
 type Scan = {
   symbol: string;
@@ -58,6 +58,15 @@ type Overview = {
   windows: { equity_change_today: number | null };
 };
 
+type Bot = {
+  running: boolean;
+  paused?: boolean;
+  account_id?: string;
+  last_run_at?: string | null;
+  last_error?: string;
+  last_summary?: string;
+};
+
 function pct(value: number) {
   return `${(value * 100).toFixed(2)}%`;
 }
@@ -69,6 +78,11 @@ export default function GoldPage() {
   const research = useQuery({ queryKey: ["gold-research"], queryFn: () => api<Research>("/api/gold/research") });
   const books = useQuery({ queryKey: ["accounts"], queryFn: () => api<Array<{ id: string; market?: string; environment: string; equity: number | null; cash: number }>>("/api/accounts") });
   const goldBook = (books.data || []).find((book) => (book.market || "crypto") === "gold" && book.environment === "simulated");
+  const bot = useQuery({
+    queryKey: ["bot"],
+    queryFn: () => api<Bot>("/api/bot/status"),
+    refetchInterval: 15000,
+  });
   const overview = useQuery({
     queryKey: ["gold-overview", goldBook?.id],
     enabled: Boolean(goldBook?.id),
@@ -87,6 +101,40 @@ export default function GoldPage() {
   const [target, setTarget] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [pending, setPending] = useState("");
+  const goldBotRunning = Boolean(bot.data?.running && goldBook && bot.data.account_id === goldBook.id);
+
+  useEffect(() => {
+    if (goldBook?.id) desk.setAccountId(goldBook.id);
+  }, [goldBook?.id, desk.setAccountId]);
+
+  async function setBot(action: "start" | "stop") {
+    if (!goldBook) return;
+    setPending(action);
+    setError("");
+    try {
+      if (action === "start") {
+        await api("/api/bot/start", {
+          method: "POST",
+          body: JSON.stringify({ account_id: goldBook.id, timeframe: "1d", interval_seconds: 60 }),
+        });
+        setMessage("Gold simulated bot started. Come back later and read Gold equity for profit or loss.");
+      } else {
+        await api("/api/bot/stop", { method: "POST" });
+        setMessage("Gold bot stopped. Open positions stay on the book until they hit a stop, a target, or the trend changes.");
+      }
+      desk.setAccountId(goldBook.id);
+      await desk.refresh();
+      client.invalidateQueries({ queryKey: ["bot"] });
+      client.invalidateQueries({ queryKey: ["gold-overview"] });
+      client.invalidateQueries({ queryKey: ["gold-positions"] });
+      client.invalidateQueries({ queryKey: ["modes"] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The gold bot did not change state");
+    } finally {
+      setPending("");
+    }
+  }
 
   async function openBook() {
     setError("");
@@ -145,7 +193,7 @@ export default function GoldPage() {
         <div className="panel">
           <div className="eyebrow">Gold equity</div>
           <div className="stat-value mt-2">{shown(equity)}</div>
-          <p className="mt-2 text-xs text-mute">Come back later and this figure is the paper profit or loss versus the balance you set.</p>
+          <p className="mt-2 text-xs text-mute">Come back later and this figure is the paper profit or loss versus the balance you set. Cash {shown(overview.data?.account.cash ?? goldBook?.cash)}. A short credits sale proceeds to cash. Equity is the account value.</p>
         </div>
         <div className="panel">
           <div className="eyebrow">Today</div>
@@ -156,12 +204,18 @@ export default function GoldPage() {
           <div className={`stat-value mt-2 ${tone(overview.data?.total_pnl)}`}>{signed(overview.data?.total_pnl)}</div>
         </div>
       </section>
-      <section className="panel flex flex-wrap items-end gap-3">
-        <label className="text-sm">Paper capital
-          <input className="field mt-1" value={amount} onChange={(event) => setAmount(event.target.value)} />
-        </label>
-        <button className="btn" onClick={openBook}>Set gold paper balance</button>
-        <p className="text-sm text-mute">Selected book: {desk.account ? `${desk.account.name} · ${desk.account.market || "crypto"}` : "none"}</p>
+      <section className="panel space-y-3">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="text-sm">Paper capital
+            <input className="field mt-1" value={amount} onChange={(event) => setAmount(event.target.value)} />
+          </label>
+          <button className="btn" onClick={openBook}>Set gold paper balance</button>
+          <button className="btn" disabled={!goldBook || pending !== ""} onClick={() => setBot("start")}>{pending === "start" ? "Starting" : "Start gold bot"}</button>
+          <button className="btn secondary" disabled={pending !== ""} onClick={() => setBot("stop")}>{pending === "stop" ? "Stopping" : "Stop bot"}</button>
+        </div>
+        <p className="text-sm text-mute">Selected book: {desk.account ? `${desk.account.name} · ${desk.account.market || "crypto"}` : "none"}. Simulated gold can start. Real gold stays unavailable until a gold broker is connected.</p>
+        <p className="text-sm text-mute">Bot {goldBotRunning ? "running on this gold book" : bot.data?.running ? "running on another book" : "stopped"}. Last cycle {when(bot.data?.last_run_at)}.</p>
+        {bot.data?.last_error && goldBotRunning && <div className="error">{bot.data.last_error}</div>}
       </section>
       <section className="panel">
         <h2 className="mb-2 text-sm uppercase tracking-[0.14em] text-mute">Spot · {scan.data?.source || "…"} {scan.data?.as_of || ""}</h2>
