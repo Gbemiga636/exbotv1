@@ -111,6 +111,28 @@ def test_usdjpy_paper_order_locks_dollar_notional_not_yen_price(client, auth):
     assert overview.json()["account"]["missing_marks"] == []
 
 
+def test_forex_short_keeps_equity_near_starting_balance_while_cash_rises(client, auth):
+    books = client.get("/api/accounts").json()
+    book = next(row for row in books if row["market"] == "forex" and row["environment"] == "simulated")
+    funded = client.post(f"/api/accounts/{book['id']}/simulated-balance", json={"amount": 100, "currency": "USD"})
+    assert funded.status_code == 200, funded.text
+    order = client.post(
+        "/api/forex/orders",
+        json={"account_id": book["id"], "symbol": "GBP/USD", "side": "sell", "quantity": 20, "stop_loss": 1.29, "take_profit": 1.24},
+    )
+    assert order.status_code == 200, order.text
+    assert order.json()["status"] == "filled"
+    after = next(row for row in client.get("/api/accounts").json() if row["id"] == book["id"])
+    assert float(after["cash"]) > 120
+    assert after["equity"] is not None
+    assert 98 < float(after["equity"]) < 101
+    modes = client.get("/api/modes").json()["modes"]
+    forex = next(row for row in modes if row["account_id"] == book["id"])
+    assert forex["equity"] is not None
+    assert 98 < float(forex["equity"]) < 101
+    assert float(forex["cash"]) > 120
+
+
 def test_forex_scan_abstains_and_paper_order_is_not_a_broker_fill(client, auth):
     scan = client.get("/api/forex/scan")
     assert scan.status_code == 200, scan.text

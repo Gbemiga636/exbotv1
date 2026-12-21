@@ -1702,6 +1702,7 @@ def trading_modes(user: User = Depends(current_user), db: Session = Depends(get_
                 "connected": connected,
                 "account_id": book.id if book else None,
                 "cash": f(book.cash) if book else None,
+                "equity": (_marked(db, book).get("equity") if book else None),
                 "display_currency": (getattr(book, "display_currency", None) or "USD") if book else "USD",
                 "exchange": book.exchange if book else "",
                 "live_authorized": bool(book.live_authorized) if book else False,

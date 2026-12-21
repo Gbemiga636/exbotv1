@@ -36,6 +36,7 @@ type Mode = {
   connected: boolean;
   account_id: string | null;
   cash: number | null;
+  equity?: number | null;
   display_currency?: string;
   exchange: string;
   live_authorized: boolean;
@@ -131,14 +132,14 @@ export default function OverviewPage() {
   useEffect(() => {
     const next = account?.display_currency === "NGN" ? "NGN" : "USD";
     setCurrency(next);
-    const cash = account?.equity ?? account?.cash;
-    if (cash == null) return;
-    setAmount(next === "NGN" && rate ? String(Math.round(cash * rate)) : String(cash));
-  }, [account?.id, account?.display_currency, account?.cash, account?.equity, rate]);
+    const value = account?.equity;
+    if (value == null) return;
+    setAmount(next === "NGN" && rate ? String(Math.round(value * rate)) : String(value));
+  }, [account?.id, account?.display_currency, account?.equity, rate]);
 
   const data = query.data;
   const summary = readSummary(bot.data?.last_summary);
-  const equity = account?.equity ?? account?.cash ?? selected?.cash ?? null;
+  const equity = account?.equity ?? selected?.equity ?? null;
 
   async function armLive() {
     if (!account) return;
@@ -303,7 +304,7 @@ export default function OverviewPage() {
                   <i className={`fa-solid ${ENV_ICON[item.environment] || "fa-circle"}`} aria-hidden="true" />
                   <strong>{item.label}</strong>
                 </span>
-                <span className="mode-cash">{item.cash == null ? "—" : shown(item.cash, item.display_currency === "NGN" ? "NGN" : display, rate)}</span>
+                <span className="mode-cash">{item.equity == null ? "—" : shown(item.equity, item.display_currency === "NGN" ? "NGN" : display, rate)}</span>
                 <small>{item.connection.replace("_", " ")}</small>
                 <small>{item.bot_running ? "Bot running" : item.credentials_required ? "Key required" : "Ready"}</small>
               </button>
@@ -320,8 +321,9 @@ export default function OverviewPage() {
               <p className="text-sm text-mute">{selected.reason || "This mode uses its own book. Balances are not shared with the other modes."}</p>
             </div>
             <div className="text-right">
-              <div className="eyebrow">Book cash</div>
-              <div className="stat-value">{selected.cash == null ? "—" : shown(selected.cash, display, rate)}</div>
+              <div className="eyebrow">Equity</div>
+              <div className="stat-value">{selected.equity == null ? "—" : shown(selected.equity, display, rate)}</div>
+              <div className="text-xs text-mute">Cash {selected.cash == null ? "—" : shown(selected.cash, display, rate)}. A short credits sale proceeds to cash. Equity is the account value.</div>
             </div>
           </div>
 
@@ -420,7 +422,7 @@ export default function OverviewPage() {
           return (
             <Link key={market} href={`/${market}`} className="panel market-tile">
               <div className="eyebrow"><i className={`fa-solid ${MARKET_ICON[market]}`} aria-hidden="true" /> {market}</div>
-              <div className="stat-value mt-2">{book ? shown(book.equity ?? book.cash, display, rate) : "—"}</div>
+              <div className="stat-value mt-2">{book ? shown(book.equity, display, rate) : "—"}</div>
               <p className="mt-2 text-xs text-mute">{book ? book.name : "No book"}</p>
             </Link>
           );

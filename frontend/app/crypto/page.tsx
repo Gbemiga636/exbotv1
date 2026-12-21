@@ -27,7 +27,7 @@ export default function CryptoPage() {
       <section className="panel">
         <h2 className="mb-3 text-sm uppercase tracking-[0.14em] text-mute">Crypto books</h2>
         {books.map((book) => (
-          <p key={book.id} className="text-sm">{book.name} · {book.environment}{book.exchange ? ` · ${book.exchange}` : ""} · {money(book.equity ?? book.cash)}</p>
+          <p key={book.id} className="text-sm">{book.name} · {book.environment}{book.exchange ? ` · ${book.exchange}` : ""} · {money(book.equity)}</p>
         ))}
         {!books.length && <p className="text-sm text-mute">No crypto book yet.</p>}
       </section>

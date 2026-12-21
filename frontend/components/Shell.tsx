@@ -198,7 +198,7 @@ function Shell({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-3">
             <div className="text-right">
               <div className="text-[11px] uppercase tracking-[0.14em] text-mute">Equity</div>
-              <div className="stat-value text-lg">{shown(account?.equity ?? account?.cash, currency, fx.data?.rate)}</div>
+              <div className="stat-value text-lg">{shown(account?.equity, currency, fx.data?.rate)}</div>
             </div>
             <button className="btn secondary" onClick={toggleTheme} aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}>
               <i className={`fa-solid ${theme === "dark" ? "fa-sun" : "fa-moon"}`} aria-hidden="true" />

@@ -150,16 +150,15 @@ def evaluate_order(
             return RiskDecision(False, ["Order exceeds correlated major-asset exposure"])
 
     available = D(account.cash)
-    # Short liability is already reflected by the caller in open position marks;
-    # cash itself must cover a long purchase including fees.
     fee = notional * D(account.fee_rate)
     if side == "long" and available < notional + fee:
         return RiskDecision(False, ["Available cash cannot cover notional and fees"])
     if side == "short":
-        # 1x short locks notional of buying power. Cash after proceeds must still cover the liability.
-        buying_power = available  # caller passes cash; liability is checked via leverage cap
-        if buying_power <= 0:
+        # A short credits sale proceeds to cash, so buying power is equity, not the inflated cash balance.
+        if equity <= 0:
             return RiskDecision(False, ["No buying power for a short"])
+        if notional + fee > equity * Decimal("1.001"):
+            return RiskDecision(False, ["Short notional exceeds account equity"])
 
     if "abnormal" in reasons:
         return RiskDecision(False, reasons)

@@ -856,14 +856,15 @@ def run_cycle(db: Session, user: User, account: Account, symbols: list[str], tim
     return {"scan": scan, "notes": notes, "placed": placed}
 
 
-def _forex_quantity(account: Account, symbol: str, price: Decimal) -> Decimal:
+def _forex_quantity(account: Account, symbol: str, price: Decimal, equity: Decimal | None = None) -> Decimal:
     from app.markets.forex import usd_notional
 
     lot = D(getattr(account, "forex_lot_units", None) or "1000")
     if lot <= 0:
         lot = Decimal("1000")
     unit = usd_notional(symbol, Decimal("1"), price)
-    affordable = (D(account.cash) * Decimal("0.98")) / unit if unit > 0 else ZERO
+    buying_power = D(equity) if equity is not None else D(account.cash)
+    affordable = (buying_power * Decimal("0.98")) / unit if unit > 0 else ZERO
     return q(min(lot, affordable)) if affordable > 0 else ZERO
 
 
@@ -903,7 +904,10 @@ def _run_forex_cycle(db: Session, user: User, account: Account, timeframe: str, 
                 break
             signal = row["signal"]
             price = D(row["ask"] if signal["side"] == "long" else row["bid"])
-            quantity = _forex_quantity(account, row["symbol"], price)
+            held = open_positions(db, account.id)
+            marks, _mark_errors = _marks_for([item.symbol for item in held])
+            equity = portfolio_snapshot(account, held, marks).get("equity_decimal")
+            quantity = _forex_quantity(account, row["symbol"], price, equity)
             if quantity <= 0:
                 notes.append(f"{row['symbol']}: cash cannot cover the saved lot size.")
                 continue
