@@ -35,7 +35,7 @@ export default function StrategiesPage() {
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-medium">Strategy laboratory</h1>
-        <p className="text-sm text-mute">Crypto starts with time-series momentum and trend following. A later losing backtest can switch one of them off. Forex and options do not send orders from these rules. Performance is this account&apos;s closed sample, not a promised edge.</p>
+        <p className="text-sm text-mute">Crypto starts with time-series momentum and trend following. A later losing backtest can switch one of them off. Forex and options do not send orders from these rules. Gold uses its own 50-day paper rule. Performance is this account&apos;s closed sample, not a promised edge.</p>
       </div>
       {query.error && <div className="error">{(query.error as Error).message}</div>}
       <section className="panel">

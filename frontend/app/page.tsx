@@ -51,6 +51,8 @@ const MARKET_ICON: Record<string, string> = {
   crypto: "fa-coins",
   forex: "fa-money-bill-transfer",
   options: "fa-chart-line",
+  gold: "fa-coins",
+  xauusd: "fa-coins",
 };
 
 const ENV_ICON: Record<string, string> = {
@@ -212,18 +214,18 @@ export default function OverviewPage() {
     setPending("settings");
     setActionError("");
     try {
-      const forex = (account.market || selected?.market) === "forex";
+      const wide = ["forex", "gold"].includes(account.market || selected?.market || "");
       await api("/api/risk", {
         method: "PUT",
         body: JSON.stringify({
           account_id: account.id,
           risk_per_trade: Number(risk) / 100,
-          max_position_pct: forex ? 1 : 0.1,
+          max_position_pct: wide ? 1 : 0.1,
           max_daily_loss_pct: Number(dailyLoss) / 100,
           max_drawdown_pct: 0.1,
           max_open_positions: Number(maxPositions),
           max_leverage: 1,
-          max_portfolio_exposure: forex ? 1 : 0.5,
+          max_portfolio_exposure: wide ? 1 : 0.5,
           max_correlated_exposure: 0.35,
           min_reward_risk: 1.3,
           forex_lot_units: Number(lotSize),
@@ -291,7 +293,7 @@ export default function OverviewPage() {
         <Status icon="fa-clock" label="Clock" value={clock || "…"} />
       </section>
 
-      {["Crypto", "Forex", "Options"].map((group) => (
+      {["Crypto", "Forex", "Options", "XAUUSD"].map((group) => (
         <section key={group} className="space-y-2">
           <h2 className="section-label"><i className={`fa-solid ${MARKET_ICON[group.toLowerCase()]}`} aria-hidden="true" /> {group}</h2>
           <div className="mode-grid">
@@ -415,13 +417,13 @@ export default function OverviewPage() {
       {query.error && <div className="error">{(query.error as Error).message}</div>}
       {fx.error && display === "NGN" && <div className="error">Naira display needs the USD/NGN rate. {(fx.error as Error).message}</div>}
 
-      <section className="grid gap-3 md:grid-cols-3">
-        {["crypto", "forex", "options"].map((market) => {
+      <section className="grid gap-3 md:grid-cols-4">
+        {["crypto", "forex", "options", "gold"].map((market) => {
           const books = markets.data?.markets?.[market] || [];
           const book = books.find((item) => item.environment === "simulated") || books[0];
           return (
-            <Link key={market} href={`/${market}`} className="panel market-tile">
-              <div className="eyebrow"><i className={`fa-solid ${MARKET_ICON[market]}`} aria-hidden="true" /> {market}</div>
+            <Link key={market} href={market === "gold" ? "/gold" : `/${market}`} className="panel market-tile">
+              <div className="eyebrow"><i className={`fa-solid ${MARKET_ICON[market]}`} aria-hidden="true" /> {market === "gold" ? "XAUUSD" : market}</div>
               <div className="stat-value mt-2">{book ? shown(book.equity, display, rate) : "—"}</div>
               <p className="mt-2 text-xs text-mute">{book ? book.name : "No book"}</p>
             </Link>
@@ -538,6 +540,7 @@ export default function OverviewPage() {
 function selectedMarket(modeId: string): string {
   if (modeId.startsWith("forex")) return "forex";
   if (modeId.startsWith("options")) return "options";
+  if (modeId.startsWith("gold")) return "gold";
   return "crypto";
 }
 

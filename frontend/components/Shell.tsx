@@ -43,6 +43,7 @@ const GROUPS = [
     ["/crypto", "Crypto", "fa-coins"],
     ["/forex", "Forex", "fa-money-bill-transfer"],
     ["/options", "Options", "fa-chart-line"],
+    ["/gold", "XAUUSD", "fa-coins"],
     ["/terminal", "Terminal", "fa-chart-column"],
     ["/scanner", "Scanner", "fa-magnifying-glass-chart"],
   ]],
@@ -69,6 +70,7 @@ const DOCK = [
   ["/crypto", "Crypto", "fa-coins"],
   ["/forex", "Forex", "fa-money-bill-transfer"],
   ["/options", "Options", "fa-chart-line"],
+  ["/gold", "XAUUSD", "fa-coins"],
 ] as const;
 
 export function Gate({ children }: { children: React.ReactNode }) {

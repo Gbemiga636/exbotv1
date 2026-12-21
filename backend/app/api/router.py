@@ -32,6 +32,8 @@ from app.market_data.service import (
 )
 from app.markets.forex import PAIRS as FOREX_PAIRS
 from app.markets.forex import quote_pair, reference_rates, sessions, trade_window, usd_ngn
+from app.markets.gold import SYMBOL as GOLD_SYMBOL
+from app.markets.gold import quote_gold, research as gold_research
 from app.markets.options import defined_risk, estimate_contract, scan_underlyings
 from app.models import (
     Account,
@@ -337,9 +339,9 @@ def _open_simulated_book(db: Session, user: User, market: str, name: str, balanc
         equity_peak=q(balance),
         day_start_equity=q(balance),
         day_key=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-        allow_short=market == "forex",
-        max_position_pct=q("1") if market == "forex" else q("0.10"),
-        max_portfolio_exposure=q("1") if market == "forex" else q("0.50"),
+        allow_short=market in {"forex", "gold"},
+        max_position_pct=q("1") if market in {"forex", "gold"} else q("0.10"),
+        max_portfolio_exposure=q("1") if market in {"forex", "gold"} else q("0.50"),
         forex_lot_units=q("1000"),
     )
     db.add(account)
@@ -363,12 +365,20 @@ def _ensure_market_books(db: Session, user: User) -> None:
                 row.max_portfolio_exposure = q("1")
             if not getattr(row, "forex_lot_units", None):
                 row.forex_lot_units = q("1000")
+        if row.environment == "simulated" and (getattr(row, "market", None) or "crypto") == "gold":
+            row.allow_short = True
+            if D(row.max_position_pct) <= D("0.10"):
+                row.max_position_pct = q("1")
+            if D(row.max_portfolio_exposure) <= D("0.50"):
+                row.max_portfolio_exposure = q("1")
     if "crypto" not in present:
         _open_simulated_book(db, user, "crypto", "Crypto simulated")
     if "forex" not in present:
         _open_simulated_book(db, user, "forex", "Forex simulated")
     if "options" not in present:
         _open_simulated_book(db, user, "options", "Options simulated")
+    if "gold" not in present:
+        _open_simulated_book(db, user, "gold", "Gold simulated")
 
 
 def _enable_crypto_bot(db: Session, user: User) -> None:
@@ -479,10 +489,10 @@ def create_account(body: AccountBody, request: Request, user: User = Depends(cur
     market = body.market.lower()
     if environment not in {"simulated", "demo", "live"}:
         raise HTTPException(status_code=400, detail="Environment must be simulated, demo, or live")
-    if market not in {"crypto", "forex", "options"}:
-        raise HTTPException(status_code=400, detail="Market must be crypto, forex, or options")
+    if market not in {"crypto", "forex", "options", "gold"}:
+        raise HTTPException(status_code=400, detail="Market must be crypto, forex, options, or gold")
     if market != "crypto" and environment != "simulated":
-        raise HTTPException(status_code=400, detail="Forex and options live brokers are not enabled. Create a simulated book.")
+        raise HTTPException(status_code=400, detail="Forex, options, and gold live brokers are not enabled. Create a simulated book.")
     exchange = body.exchange.lower()
     if environment != "simulated" and exchange not in {"binance", "bybit", "okx"}:
         raise HTTPException(status_code=400, detail="Choose binance, bybit, or okx")
@@ -503,9 +513,9 @@ def create_account(body: AccountBody, request: Request, user: User = Depends(cur
         day_start_equity=balance,
         day_key=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         live_authorized=False,
-        allow_short=market == "forex",
-        max_position_pct=q("1") if market == "forex" else q("0.10"),
-        max_portfolio_exposure=q("1") if market == "forex" else q("0.50"),
+        allow_short=market in {"forex", "gold"},
+        max_position_pct=q("1") if market in {"forex", "gold"} else q("0.10"),
+        max_portfolio_exposure=q("1") if market in {"forex", "gold"} else q("0.50"),
         forex_lot_units=q("1000"),
     )
     db.add(account)
@@ -836,8 +846,8 @@ def funding(symbol: str):
 @router.get("/strategies/pairs")
 def strategy_pairs(market: str | None = None, user: User = Depends(current_user)):
     chosen = market.lower() if market else None
-    if chosen and chosen not in {"crypto", "forex", "options"}:
-        raise HTTPException(status_code=400, detail="Market must be crypto, forex, or options")
+    if chosen and chosen not in {"crypto", "forex", "options", "gold"}:
+        raise HTTPException(status_code=400, detail="Market must be crypto, forex, options, or gold")
     return {
         "pairs": pair_notes(chosen),
         "note": "These are the rules the desk uses to watch each pair. None of them is a promised edge.",
@@ -898,7 +908,7 @@ def research_knowledge(user: User = Depends(current_user)):
 def scanner(account_id: str, timeframe: str = "15m", user: User = Depends(current_user), db: Session = Depends(get_db)):
     account = _owned_account(db, user, account_id)
     market = getattr(account, "market", None) or "crypto"
-    if market in {"forex", "options"}:
+    if market in {"forex", "options", "gold"}:
         result = _guard(lambda: run_cycle(db, user, account, [], timeframe, set(), execute=False))
         return result["scan"]
     settings = db.get(UserSetting, user.id)
@@ -916,7 +926,7 @@ def start_bot(body: BotBody, user: User = Depends(current_user), db: Session = D
     account = _owned_account(db, user, body.account_id)
     market = getattr(account, "market", None) or "crypto"
     if market != "crypto" and account.environment != "simulated":
-        raise HTTPException(status_code=400, detail="Forex and options real or demo brokers are not connected. This mode cannot start.")
+        raise HTTPException(status_code=400, detail="Forex, options, and gold real or demo brokers are not connected. This mode cannot start.")
     if account.environment == "live" and not (get_settings().exbot_allow_live and account.live_authorized):
         raise HTTPException(status_code=403, detail="The bot will not start on a live account that is not armed.")
     if account.kill_switch or account.trading_locked:
@@ -936,6 +946,8 @@ def start_bot(body: BotBody, user: User = Depends(current_user), db: Session = D
         state.watchlist = ",".join(FOREX_PAIRS)
     elif market == "options":
         state.watchlist = ",".join(CRYPTO_PAIRS[:3])
+    elif market == "gold":
+        state.watchlist = GOLD_SYMBOL
     if market == "crypto":
         _enable_crypto_bot(db, user)
     note = "Scanning the crypto watchlist. A cycle takes the single best signal that clears risk, then exits at the stop, the target, or the trailed stop."
@@ -943,12 +955,14 @@ def start_bot(body: BotBody, user: User = Depends(current_user), db: Session = D
         note = "This Forex book paper-trades weekday London and New York hours. Weekends and night hours stay closed. Fills are not broker fills."
     elif market == "options":
         note = "This options book is scanning model contracts. It will not send an order."
+    elif market == "gold":
+        note = "This gold book paper-trades XAU/USD on the 50-day trend. Weekends stay closed. Fills are not broker fills."
     elif account.environment == "demo":
         note = "Scanning the crypto watchlist on the demo venue. Orders go only to that venue's demo host."
     state.last_error = ""
     state.last_summary = json.dumps({"placed": None, "notes": [note], "ranked": 0})
     db.add(state)
-    if market in {"forex", "options"}:
+    if market in {"forex", "options", "gold"}:
         enabled = {
             row.strategy_key
             for row in db.scalars(select(StrategySetting).where(StrategySetting.user_id == user.id, StrategySetting.enabled.is_(True)))
@@ -965,7 +979,7 @@ def start_bot(body: BotBody, user: User = Depends(current_user), db: Session = D
         state.last_run_at = utcnow()
     audit(db, user.id, "bot_started", f"{account.environment} {market}")
     db.commit()
-    return {"running": True, "environment": account.environment, "market": market, "executes_orders": market == "crypto" or (market == "forex" and account.environment == "simulated"), "note": note}
+    return {"running": True, "environment": account.environment, "market": market, "executes_orders": market == "crypto" or (market in {"forex", "gold"} and account.environment == "simulated"), "note": note}
 
 
 @router.post("/bot/stop")
@@ -1650,12 +1664,14 @@ MODE_CATALOG = (
     ("forex_testnet", "Forex", "forex", "demo", "Testnet", True, False),
     ("options_simulated", "Options", "options", "simulated", "Simulated", False, True),
     ("options_live", "Options", "options", "live", "Real", True, False),
+    ("gold_simulated", "XAUUSD", "gold", "simulated", "Simulated", False, True),
+    ("gold_live", "XAUUSD", "gold", "live", "Real", True, False),
 )
 
 
 @router.get("/modes")
 def trading_modes(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """Eight operating modes. Unavailable brokers stay unavailable."""
+    """Operating modes. Unavailable brokers stay unavailable."""
     _ensure_market_books(db, user)
     accounts = list(db.scalars(select(Account).where(Account.user_id == user.id)))
     credentials = list(db.scalars(select(ExchangeCredential).where(ExchangeCredential.user_id == user.id)))
@@ -1678,7 +1694,7 @@ def trading_modes(user: User = Depends(current_user), db: Session = Depends(get_
         reason = ""
         if market != "crypto" and environment != "simulated":
             connected = False
-            reason = "No forex or options broker is connected. OANDA, Interactive Brokers, and MetaTrader are not integrated."
+            reason = "No forex, options, or gold broker is connected. OANDA, Interactive Brokers, MetaTrader, and a gold venue are not integrated."
         elif needs_credentials and (credential is None or credential.last_test_status != "ok"):
             reason = "Save a trade-only key and load the balance before this mode can start."
         elif environment == "live" and not get_settings().exbot_allow_live:
@@ -1689,6 +1705,8 @@ def trading_modes(user: User = Depends(current_user), db: Session = Depends(get_
             reason = "Forex simulation can start. It paper-trades weekday London and New York hours, and it stays flat on weekends and at night."
         elif market == "options":
             reason = "Options simulation can start. It prices model contracts and does not send an order."
+        elif market == "gold":
+            reason = "Gold simulation can start. It paper-trades XAU/USD on the 50-day trend and stays flat on weekends."
         running = bool(state and state.running and book and state.account_id == book.id and not getattr(state, "paused", False))
         modes.append(
             {
@@ -1718,7 +1736,7 @@ def trading_modes(user: User = Depends(current_user), db: Session = Depends(get_
 @router.get("/markets/summary")
 def markets_summary(user: User = Depends(current_user), db: Session = Depends(get_db)):
     _ensure_market_books(db, user)
-    grouped = {"crypto": [], "forex": [], "options": []}
+    grouped = {"crypto": [], "forex": [], "options": [], "gold": []}
     for account in db.scalars(select(Account).where(Account.user_id == user.id).order_by(Account.created_at.asc())):
         market = getattr(account, "market", None) or "crypto"
         snap = _marked(db, account)
@@ -1732,6 +1750,7 @@ def markets_summary(user: User = Depends(current_user), db: Session = Depends(ge
             "Forex paper uses ECB reference rates plus a fixed spread. It is not a broker fill.",
             "Options figures are Black-Scholes estimates. Contract backtests stay refused without a historical chain.",
             "Live Forex and options brokers are not connected.",
+            "Gold paper uses a public XAUUSD spot plus a fixed spread. It is not a broker fill. Real gold cannot start without a broker.",
         ],
     }
 
@@ -1810,6 +1829,58 @@ def forex_order(body: OrderBody, request: Request, user: User = Depends(current_
     payload = _order_payload(order)
     payload["price_source"] = quote["source"]
     payload["note"] = "Paper fill from a reference rate plus spread and slippage. Not a broker fill."
+    return payload
+
+
+@router.get("/gold/scan")
+def gold_scan(user: User = Depends(current_user)):
+    try:
+        quote = quote_gold()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Gold spot is unavailable: {exc}") from exc
+    return quote
+
+
+@router.get("/gold/research")
+def gold_research_report(user: User = Depends(current_user)):
+    try:
+        return gold_research()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Gold research history is unavailable: {exc}") from exc
+
+
+@router.post("/gold/orders")
+def gold_order(body: OrderBody, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    account = _owned_account(db, user, body.account_id)
+    if (getattr(account, "market", None) or "crypto") != "gold" or account.environment != "simulated":
+        raise HTTPException(status_code=400, detail="Gold paper orders require a simulated gold book.")
+    try:
+        quote = quote_gold(body.symbol)
+    except KeyError as exc:
+        raise HTTPException(status_code=400, detail="This gold desk only accepts XAU/USD.") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Gold spot is unavailable: {exc}") from exc
+    QUOTES[GOLD_SYMBOL] = Quote(GOLD_SYMBOL, quote["mid"], quote["bid"], quote["ask"], None, None, str(quote["source"]), time.time())
+    order = _guard(
+        lambda: place_order(
+            db,
+            user,
+            account_id=account.id,
+            symbol=GOLD_SYMBOL,
+            side=body.side,
+            order_type="market",
+            quantity=D(body.quantity) if body.quantity is not None else None,
+            price=None,
+            stop_loss=D(body.stop_loss) if body.stop_loss is not None else None,
+            take_profit=D(body.take_profit) if body.take_profit is not None else None,
+            strategy=body.strategy or "gold_manual",
+            reason=body.reason or "Gold paper order from a public spot.",
+            ip=client_ip(request),
+        )
+    )
+    payload = _order_payload(order)
+    payload["price_source"] = quote["source"]
+    payload["note"] = "Paper fill from a public gold spot plus spread and slippage. Not a broker fill."
     return payload
 
 

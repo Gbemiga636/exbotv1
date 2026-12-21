@@ -17,7 +17,7 @@ def test_existing_database_gains_a_market_column(tmp_path):
     assert "display_currency" in columns
 
 
-def test_eight_modes_keep_unavailable_brokers_from_starting(client, auth):
+def test_modes_keep_unavailable_brokers_from_starting(client, auth):
     response = client.get("/api/modes")
     assert response.status_code == 200, response.text
     modes = {row["id"]: row for row in response.json()["modes"]}
@@ -30,28 +30,36 @@ def test_eight_modes_keep_unavailable_brokers_from_starting(client, auth):
         "forex_testnet",
         "options_simulated",
         "options_live",
+        "gold_simulated",
+        "gold_live",
     }
     assert modes["crypto_simulated"]["can_execute"] is True
     assert modes["forex_simulated"]["can_execute"] is True
     assert modes["options_simulated"]["can_execute"] is True
+    assert modes["gold_simulated"]["can_execute"] is True
     assert modes["crypto_simulated"]["cash"] == 1000
     assert modes["forex_simulated"]["cash"] == 1000
     assert modes["options_simulated"]["cash"] == 1000
+    assert modes["gold_simulated"]["cash"] == 1000
     assert modes["forex_live"]["can_execute"] is False
     assert modes["options_live"]["can_execute"] is False
+    assert modes["gold_live"]["can_execute"] is False
     assert modes["forex_live"]["account_id"] is None
     assert modes["options_live"]["connection"] == "unavailable"
+    assert modes["gold_live"]["connection"] == "unavailable"
+    assert modes["gold_live"]["group"] == "XAUUSD"
     assert modes["crypto_testnet"]["credentials_required"] is True
     assert modes["crypto_simulated"]["account_id"] != modes["forex_simulated"]["account_id"]
+    assert modes["gold_simulated"]["account_id"] != modes["forex_simulated"]["account_id"]
     paused = client.post("/api/bot/pause")
     assert paused.status_code == 400
 
 
-def test_desk_has_three_paper_books_and_bot_start_is_honest(client, auth):
+def test_desk_has_four_paper_books_and_bot_start_is_honest(client, auth):
     books = client.get("/api/accounts")
     assert books.status_code == 200, books.text
     markets = {row["market"] for row in books.json() if row["environment"] == "simulated"}
-    assert markets == {"crypto", "forex", "options"}
+    assert markets == {"crypto", "forex", "options", "gold"}
     forex = next(row for row in books.json() if row["market"] == "forex" and row["environment"] == "simulated")
     started = client.post("/api/bot/start", json={"account_id": forex["id"], "timeframe": "15m", "interval_seconds": 60})
     assert started.status_code == 200, started.text
@@ -216,7 +224,7 @@ def test_simulated_balance_can_be_set_in_dollars_or_naira(client, auth):
 
 def test_forex_and_options_balance_of_fifty_replaces_the_opening_thousand(client, auth):
     books = client.get("/api/accounts").json()
-    for market in ("crypto", "forex", "options"):
+    for market in ("crypto", "forex", "options", "gold"):
         book = next(row for row in books if row["market"] == market and row["environment"] == "simulated")
         assert book["cash"] == 1000
         changed = client.post(f"/api/accounts/{book['id']}/simulated-balance", json={"amount": 50, "currency": "USD"})
@@ -305,3 +313,81 @@ def test_forex_weekend_blocks_entries_and_weekday_can_open_several_paper_positio
     assert again.json()["forex_lot_units"] == 800
     assert again.json()["max_open_positions"] == 4
     _ = sunday
+
+
+def test_gold_research_paper_fill_and_real_mode_stay_honest(client, auth, monkeypatch):
+    from app.markets import gold as gold_market
+
+    scan = client.get("/api/gold/scan")
+    assert scan.status_code == 200, scan.text
+    assert scan.json()["symbol"] == "XAU/USD"
+    assert scan.json()["source"] == "fixture"
+    research = client.get("/api/gold/research")
+    assert research.status_code == 200, research.text
+    assert research.json()["chosen"] == "sma50_long_short"
+    assert research.json()["bars"] >= 60
+    assert any(row["key"] == "buy_hold" for row in research.json()["rules"])
+    blocked = client.post("/api/accounts", json={"environment": "live", "market": "gold", "starting_balance": 10000})
+    assert blocked.status_code == 400
+    books = client.get("/api/accounts").json()
+    gold = next(row for row in books if row["market"] == "gold" and row["environment"] == "simulated")
+    monkeypatch.setattr(gold_market, "trade_window", lambda now=None: {
+        "entries_allowed": True,
+        "weekend": False,
+        "night": False,
+        "preferred": True,
+        "reason": "London and New York overlap. This is the preferred weekday gold window.",
+        "utc_hour": 14,
+        "weekday": 2,
+    })
+    order = client.post(
+        "/api/gold/orders",
+        json={"account_id": gold["id"], "symbol": "XAUUSD", "side": "buy", "quantity": 0.02, "stop_loss": 3400, "take_profit": 3900},
+    )
+    assert order.status_code == 200, order.text
+    assert order.json()["status"] == "filled"
+    assert order.json()["price_source"] == "fixture"
+    assert "Not a broker fill" in order.json()["note"]
+    after = next(row for row in client.get("/api/accounts").json() if row["id"] == gold["id"])
+    assert after["equity"] is not None
+    assert 980 < float(after["equity"]) < 1000
+    positions = client.get(f"/api/portfolio/positions?account_id={gold['id']}")
+    assert positions.status_code == 200, positions.text
+    assert positions.json()[0]["symbol"] == "XAU/USD"
+    overview = client.get(f"/api/portfolio/overview?account_id={gold['id']}")
+    assert overview.status_code == 200, overview.text
+    assert overview.json()["account"]["missing_marks"] == []
+    started = client.post("/api/bot/start", json={"account_id": gold["id"], "timeframe": "1d", "interval_seconds": 60})
+    assert started.status_code == 200, started.text
+    assert started.json()["executes_orders"] is True
+    cycle = client.post(f"/api/bot/cycle?account_id={gold['id']}&execute=true&timeframe=1d")
+    assert cycle.status_code == 200, cycle.text
+    client.post("/api/bot/stop")
+    modes = {row["id"]: row for row in client.get("/api/modes").json()["modes"]}
+    assert modes["gold_live"]["can_execute"] is False
+    crypto = next(row for row in books if row["market"] == "crypto" and row["environment"] == "simulated")
+    wrong_book = client.post(
+        "/api/gold/orders",
+        json={"account_id": crypto["id"], "symbol": "XAU/USD", "side": "buy", "quantity": 0.02, "stop_loss": 3400, "take_profit": 3900},
+    )
+    assert wrong_book.status_code == 400
+
+
+def test_gold_weekend_blocks_new_entries(client, auth, monkeypatch):
+    from app.markets import gold as gold_market
+
+    books = client.get("/api/accounts").json()
+    gold = next(row for row in books if row["market"] == "gold" and row["environment"] == "simulated")
+    monkeypatch.setattr(gold_market, "trade_window", lambda now=None: {
+        "entries_allowed": False,
+        "weekend": True,
+        "night": False,
+        "preferred": False,
+        "reason": "Gold is closed for the weekend. No new trade is opened.",
+        "utc_hour": 14,
+        "weekday": 6,
+    })
+    weekend = client.post(f"/api/bot/cycle?account_id={gold['id']}&execute=true&timeframe=1d")
+    assert weekend.status_code == 200, weekend.text
+    assert weekend.json()["placed"] is None
+    assert any("weekend" in note.lower() for note in weekend.json()["notes"])

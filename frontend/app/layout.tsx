@@ -5,7 +5,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "EXBOT",
-  description: "Quantitative research terminal for crypto, Forex, and options.",
+  description: "Quantitative research terminal for crypto, Forex, options, and gold.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

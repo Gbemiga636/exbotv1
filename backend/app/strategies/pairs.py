@@ -79,6 +79,13 @@ CRYPTO_PLAYBOOKS = {
     },
 }
 
+GOLD_PLAYBOOKS = {
+    "XAU/USD": {
+        "strategy": "50-day gold trend",
+        "why": "Gold paper goes long when the daily close is above the 50-day average and short when it is below. The public spot is not a broker fill, and the rule is not a promise of profit.",
+    },
+}
+
 OPTIONS_PLAYBOOKS = {
     "BTC/USDT": {
         "strategy": "Defined-risk model scan",
@@ -99,7 +106,7 @@ OPTIONS_PLAYBOOKS = {
 
 
 def pair_playbook(market: str, symbol: str) -> dict:
-    table = {"crypto": CRYPTO_PLAYBOOKS, "forex": FOREX_PLAYBOOKS, "options": OPTIONS_PLAYBOOKS}[market]
+    table = {"crypto": CRYPTO_PLAYBOOKS, "forex": FOREX_PLAYBOOKS, "options": OPTIONS_PLAYBOOKS, "gold": GOLD_PLAYBOOKS}[market]
     row = table.get(symbol.upper())
     if row is None:
         return {
@@ -115,9 +122,9 @@ def pair_playbook(market: str, symbol: str) -> dict:
 
 
 def pair_notes(market: str | None = None) -> list[dict]:
-    markets = [market] if market in {"crypto", "forex", "options"} else ["crypto", "forex", "options"]
+    markets = [market] if market in {"crypto", "forex", "options", "gold"} else ["crypto", "forex", "options", "gold"]
     rows = []
     for name in markets:
-        symbols = {"crypto": CRYPTO_PAIRS, "forex": tuple(FOREX_PLAYBOOKS), "options": tuple(OPTIONS_PLAYBOOKS)}[name]
+        symbols = {"crypto": CRYPTO_PAIRS, "forex": tuple(FOREX_PLAYBOOKS), "options": tuple(OPTIONS_PLAYBOOKS), "gold": tuple(GOLD_PLAYBOOKS)}[name]
         rows.extend(pair_playbook(name, symbol) for symbol in symbols)
     return rows

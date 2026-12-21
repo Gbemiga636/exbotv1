@@ -35,7 +35,7 @@ export default function LoginPage() {
     <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center px-6">
       <div className="orb mb-6" />
       <p className="text-xs uppercase tracking-[0.22em] text-gold">EXBOT</p>
-      <h1 className="mt-3 text-4xl font-medium tracking-tight">A research desk for crypto, Forex, and options.</h1>
+      <h1 className="mt-3 text-4xl font-medium tracking-tight">A research desk for crypto, Forex, options, and gold.</h1>
       <p className="mt-4 text-sm leading-6 text-mute">
         Simulated trading is the default. Demo venues stay on their official hosts. Live orders stay off until the server flag and the in-app arming phrase are both present. Nothing here is a promise of profit.
       </p>

@@ -63,12 +63,28 @@ def refresh_forex_quote(symbol: str):
     return QUOTES[symbol]
 
 
+def refresh_gold_quote(symbol: str = "XAU/USD"):
+    from app.market_data.service import QUOTES, Quote
+    from app.markets.gold import quote_gold
+    import time
+
+    quote = quote_gold(symbol)
+    QUOTES[quote["symbol"]] = Quote(quote["symbol"], quote["mid"], quote["bid"], quote["ask"], None, None, str(quote["source"]), time.time())
+    return QUOTES[quote["symbol"]]
+
+
 def _quote_for(symbol: str):
     from app.markets.forex import PAIRS as FOREX_PAIRS
+    from app.markets.gold import is_gold_symbol
 
     if symbol in FOREX_PAIRS:
         try:
             return refresh_forex_quote(symbol)
+        except Exception as exc:
+            raise TradingError(str(exc), 503) from exc
+    if is_gold_symbol(symbol):
+        try:
+            return refresh_gold_quote(symbol)
         except Exception as exc:
             raise TradingError(str(exc), 503) from exc
     try:
@@ -350,11 +366,19 @@ def place_order(
     if market == "options":
         raise TradingError("Options are not sent through the spot engine. Use the options model, and do not treat it as an order.")
     from app.markets.forex import PAIRS as FOREX_PAIRS
+    from app.markets.gold import SYMBOL as GOLD_SYMBOL
+    from app.markets.gold import is_gold_symbol, normalize_symbol
 
+    if is_gold_symbol(symbol):
+        symbol = normalize_symbol(symbol)
     if market == "forex" and symbol not in FOREX_PAIRS:
         raise TradingError("This Forex book only accepts its configured currency pairs.")
     if market != "forex" and symbol in FOREX_PAIRS:
         raise TradingError("Forex pairs belong on a Forex book.")
+    if market == "gold" and symbol != GOLD_SYMBOL:
+        raise TradingError("This gold book only accepts XAU/USD.")
+    if market != "gold" and symbol == GOLD_SYMBOL:
+        raise TradingError("XAU/USD belongs on the gold book.")
     order_type = order_type.lower()
     if side not in {"buy", "sell"}:
         raise TradingError("Side must be buy or sell")
@@ -815,6 +839,8 @@ def run_cycle(db: Session, user: User, account: Account, symbols: list[str], tim
         return {"scan": scan, "notes": notes, "placed": None}
     if market == "forex":
         return _run_forex_cycle(db, user, account, timeframe, execute)
+    if market == "gold":
+        return _run_gold_cycle(db, user, account, timeframe, execute)
     notes = protect_positions(db, user, account)
     scan = scan_markets(db, user, account, symbols, timeframe, enabled)
     placed = None
@@ -957,6 +983,76 @@ def _run_forex_cycle(db: Session, user: User, account: Account, timeframe: str, 
         if opened:
             placed = opened[-1]
             notes.append(f"Opened {len(opened)} Forex paper position{'s' if len(opened) != 1 else ''}.")
+    return {
+        "scan": {"opportunities": opportunities, "ranked": ranked, "errors": errors, "timeframe": timeframe},
+        "notes": notes,
+        "placed": placed,
+    }
+
+
+def _run_gold_cycle(db: Session, user: User, account: Account, timeframe: str, execute: bool) -> dict:
+    from app.markets.gold import SYMBOL, gold_setup, quote_gold, trade_window
+
+    notes = protect_positions(db, user, account)
+    window = trade_window()
+    notes.append(window["reason"])
+    opportunities = []
+    errors = []
+    try:
+        quote = quote_gold(SYMBOL)
+        refresh_gold_quote(SYMBOL)
+        opportunities.append(quote)
+    except Exception as exc:
+        errors.append({"symbol": SYMBOL, "error": str(exc)[:180]})
+        notes.append(f"{SYMBOL}: {exc.__class__.__name__}")
+        quote = None
+    ranked = [row for row in opportunities if row.get("signal")]
+    placed = None
+    held = [item for item in open_positions(db, account.id) if item.symbol == SYMBOL]
+    if quote is not None:
+        setup = gold_setup(quote)
+        trend_side = setup.get("trend_side")
+        for position in held:
+            if trend_side and position.side == trend_side:
+                notes.append(f"{SYMBOL}: holding the open {position.side} while the 50-day trend still agrees.")
+                continue
+            try:
+                close_position(db, user, position.id, "Gold 50-day trend no longer agrees", emergency=True)
+                notes.append(f"{SYMBOL}: closed the paper position because the daily trend changed.")
+            except TradingError as exc:
+                notes.append(f"{SYMBOL}: {exc}")
+        held = [item for item in open_positions(db, account.id) if item.symbol == SYMBOL]
+    if not execute:
+        notes.append("Paused. Open gold positions are still managed. No new entry was sent.")
+    elif not window["entries_allowed"]:
+        notes.append("No new gold trade was opened.")
+    elif held:
+        notes.append("A gold position is already open.")
+    elif not ranked:
+        notes.append("Gold had no usable weekday setup, so the book stood aside.")
+    else:
+        signal = ranked[0]["signal"]
+        side = "buy" if signal["side"] == "long" else "sell"
+        try:
+            order = place_order(
+                db,
+                user,
+                account_id=account.id,
+                symbol=SYMBOL,
+                side=side,
+                order_type="market",
+                quantity=None,
+                price=None,
+                stop_loss=D(signal["stop"]),
+                take_profit=D(signal["target"]),
+                strategy=signal["strategy"],
+                reason=ranked[0]["reason"],
+                regime="gold_daily_trend",
+            )
+            placed = {"id": order.id, "status": order.status, "symbol": order.symbol}
+            notes.append(f"{SYMBOL}: paper {side} {order.quantity} ounces. Not a broker fill.")
+        except TradingError as exc:
+            notes.append(f"{SYMBOL}: {exc}")
     return {
         "scan": {"opportunities": opportunities, "ranked": ranked, "errors": errors, "timeframe": timeframe},
         "notes": notes,

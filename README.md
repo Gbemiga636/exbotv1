@@ -57,7 +57,7 @@ To keep the API awake on Free, create a free cron at [cron-job.org](https://cron
 
 Redis can stay off. Health will report it unavailable, and the app continues.
 
-Crypto, Forex, and options stay separate books. Forex paper uses ECB reference rates. Options numbers are Black-Scholes estimates. Neither is a live broker.
+Crypto, Forex, options, and gold stay separate books. Forex paper uses ECB reference rates. Options numbers are Black-Scholes estimates. Gold paper uses a public XAUUSD spot. None of those three is a live broker.
 
 If port 3000 is already taken, start the terminal with `npx next dev --port 3010` and open http://localhost:3010. The API allows both origins.
 
