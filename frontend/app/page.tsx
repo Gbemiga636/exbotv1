@@ -364,7 +364,7 @@ export default function OverviewPage() {
             <label className="text-sm">Forex lot units<input className="field mt-1" value={lotSize} onChange={(event) => setLotSize(event.target.value)} /></label>
           </div>
           <button className="btn secondary w-fit" disabled={!account || pending !== ""} onClick={saveDeskSettings}>{pending === "settings" ? "Saving" : "Save settings"}</button>
-          <p className="text-xs text-mute">Save settings updates lot size and max positions on the running book. The bot does not need a restart. A $50 book cannot carry a 1,000-unit lot at 1x cash.</p>
+          <p className="text-xs text-mute">Save settings updates lot size and max positions on the running book. The bot does not need a restart. Forex paper uses the daily ECB rate, so those prices can stay unchanged until the next reference print. A new pair is skipped when open positions already use the book.</p>
           <p className="text-sm text-mute">Open positions {(positions.data || []).length}. Last cycle {when(bot.data?.last_run_at)}. {summary}</p>
           {bot.data?.last_error && <div className="error">{bot.data.last_error}</div>}
           <div className="desk-controls">
@@ -549,7 +549,7 @@ function readSummary(raw: string | undefined): string {
   try {
     const parsed = JSON.parse(raw) as { notes?: string[]; placed?: { symbol?: string; status?: string } | null };
     const placed = parsed.placed?.symbol ? `Last order ${parsed.placed.symbol} ${parsed.placed.status || ""}. ` : "";
-    return placed + (parsed.notes || []).slice(0, 4).join(" ");
+    return placed + (parsed.notes || []).slice(0, 6).join(" ");
   } catch {
     return raw;
   }

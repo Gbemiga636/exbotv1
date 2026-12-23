@@ -882,7 +882,7 @@ def run_cycle(db: Session, user: User, account: Account, symbols: list[str], tim
     return {"scan": scan, "notes": notes, "placed": placed}
 
 
-def _forex_quantity(account: Account, symbol: str, price: Decimal, equity: Decimal | None = None) -> Decimal:
+def _forex_quantity(account: Account, symbol: str, price: Decimal, equity: Decimal | None = None, remaining: Decimal | None = None) -> Decimal:
     from app.markets.forex import usd_notional
 
     lot = D(getattr(account, "forex_lot_units", None) or "1000")
@@ -890,7 +890,11 @@ def _forex_quantity(account: Account, symbol: str, price: Decimal, equity: Decim
         lot = Decimal("1000")
     unit = usd_notional(symbol, Decimal("1"), price)
     buying_power = D(equity) if equity is not None else D(account.cash)
-    affordable = (buying_power * Decimal("0.98")) / unit if unit > 0 else ZERO
+    slots = max(1, int(account.max_open_positions or 1))
+    slot_budget = buying_power / Decimal(slots)
+    if remaining is not None:
+        slot_budget = min(slot_budget, D(remaining))
+    affordable = (slot_budget * Decimal("0.98")) / unit if unit > 0 else ZERO
     return q(min(lot, affordable)) if affordable > 0 else ZERO
 
 
@@ -917,6 +921,12 @@ def _run_forex_cycle(db: Session, user: User, account: Account, timeframe: str, 
     ranked = [row for row in opportunities if row.get("signal")]
     placed = None
     opened = []
+    held_now = open_positions(db, account.id)
+    for item in held_now:
+        notes.append(
+            f"{item.symbol}: holding the open {item.side} from {item.entry_price}. "
+            f"Stop {item.stop_loss}, target {item.take_profit}."
+        )
     if not execute:
         notes.append("Paused. Open Forex positions are still managed. No new entry was sent.")
     elif not window["entries_allowed"]:
@@ -925,17 +935,29 @@ def _run_forex_cycle(db: Session, user: User, account: Account, timeframe: str, 
         notes.append("No pair had a usable weekday setup, so the Forex book stood aside.")
     else:
         for row in ranked:
-            if len(open_positions(db, account.id)) >= int(account.max_open_positions):
+            held = open_positions(db, account.id)
+            if len(held) >= int(account.max_open_positions):
                 notes.append("Maximum open Forex positions reached.")
                 break
+            if any(item.symbol == row["symbol"] for item in held):
+                notes.append(f"{row['symbol']}: already open.")
+                continue
             signal = row["signal"]
             price = D(row["ask"] if signal["side"] == "long" else row["bid"])
-            held = open_positions(db, account.id)
             marks, _mark_errors = _marks_for([item.symbol for item in held])
-            equity = portfolio_snapshot(account, held, marks).get("equity_decimal")
-            quantity = _forex_quantity(account, row["symbol"], price, equity)
+            snap = portfolio_snapshot(account, held, marks)
+            equity = snap.get("equity_decimal")
+            if equity is None:
+                notes.append(f"{row['symbol']}: mark missing, so no new trade was sized.")
+                continue
+            gross = D(snap.get("long_value") or 0) + D(snap.get("short_liability") or 0)
+            remaining = (D(equity) * D(account.max_portfolio_exposure)) - gross
+            if remaining <= D(equity) * Decimal("0.02"):
+                notes.append("Open Forex positions already use the book exposure, so no new pair was opened.")
+                break
+            quantity = _forex_quantity(account, row["symbol"], price, equity, remaining)
             if quantity <= 0:
-                notes.append(f"{row['symbol']}: cash cannot cover the saved lot size.")
+                notes.append(f"{row['symbol']}: remaining exposure cannot cover another paper trade.")
                 continue
             side = "buy" if signal["side"] == "long" else "sell"
             try:

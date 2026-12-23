@@ -17,7 +17,12 @@ type Scan = {
 export default function ForexPage() {
   const desk = useDesk();
   const client = useQueryClient();
-  const scan = useQuery({ queryKey: ["forex-scan"], queryFn: () => api<Scan>("/api/forex/scan") });
+  const scan = useQuery({ queryKey: ["forex-scan"], queryFn: () => api<Scan>("/api/forex/scan"), refetchInterval: 20000 });
+  const bot = useQuery({
+    queryKey: ["bot"],
+    queryFn: () => api<{ running: boolean; last_run_at?: string | null; last_summary?: string; account_id?: string }>("/api/bot/status"),
+    refetchInterval: 15000,
+  });
   const [amount, setAmount] = useState("10000");
   const [symbol, setSymbol] = useState("EUR/USD");
   const [quantity, setQuantity] = useState("1000");
@@ -92,6 +97,7 @@ export default function ForexPage() {
         </div>
         <p className="mt-3 text-sm text-mute">{scan.data?.window?.reason}</p>
         <p className="mt-2 text-sm text-mute">{scan.data?.calendar} Paper fills use the daily reference rate. This is not a broker and not a promise of profit.</p>
+        <p className="mt-2 text-sm text-mute">These pair prices come from the daily ECB print, so they can stay unchanged until the next reference date. Bot {bot.data?.running ? "running" : "stopped"}. Last cycle {bot.data?.last_run_at || "none"}.</p>
       </section>
       {scan.error && <div className="error">{(scan.error as Error).message}</div>}
       <section className="panel">

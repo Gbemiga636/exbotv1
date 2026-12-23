@@ -83,6 +83,18 @@ def test_desk_has_four_paper_books_and_bot_start_is_honest(client, auth):
     assert "order_book_imbalance" not in enabled
 
 
+def test_forex_quantity_leaves_room_for_later_positions():
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from app.services.trading import _forex_quantity
+
+    account = SimpleNamespace(forex_lot_units="1000", max_open_positions=3, cash="100")
+    qty = _forex_quantity(account, "GBP/USD", Decimal("1.28"), Decimal("100"))
+    assert qty < Decimal("40")
+    assert qty > Decimal("20")
+
+
 def test_forex_usd_notional_keeps_usdjpy_cash_in_dollars():
     from decimal import Decimal
 
@@ -294,7 +306,7 @@ def test_forex_weekend_blocks_entries_and_weekday_can_open_several_paper_positio
     assert weekday.status_code == 200, weekday.text
     positions = client.get(f"/api/portfolio/positions?account_id={forex['id']}")
     assert positions.status_code == 200, positions.text
-    assert 1 <= len(positions.json()) <= 3
+    assert 2 <= len(positions.json()) <= 3
     assert all(float(row["quantity"]) <= 400 for row in positions.json())
     again = client.put("/api/risk", json={
         "account_id": forex["id"],
@@ -313,6 +325,38 @@ def test_forex_weekend_blocks_entries_and_weekday_can_open_several_paper_positio
     assert again.json()["forex_lot_units"] == 800
     assert again.json()["max_open_positions"] == 4
     _ = sunday
+
+
+def test_forex_full_book_skips_new_pairs_instead_of_retrying(client, auth, monkeypatch):
+    from app.markets import forex as forex_market
+
+    books = client.get("/api/accounts").json()
+    forex = next(row for row in books if row["market"] == "forex" and row["environment"] == "simulated")
+    funded = client.post(f"/api/accounts/{forex['id']}/simulated-balance", json={"amount": 100, "currency": "USD"})
+    assert funded.status_code == 200, funded.text
+    opened = client.post(
+        "/api/forex/orders",
+        json={"account_id": forex["id"], "symbol": "GBP/USD", "side": "sell", "quantity": 78, "stop_loss": 1.2725, "take_profit": 1.2665},
+    )
+    assert opened.status_code == 200, opened.text
+    monkeypatch.setattr(forex_market, "trade_window", lambda now=None: {
+        "entries_allowed": True,
+        "weekend": False,
+        "night": False,
+        "preferred": True,
+        "reason": "London and New York overlap. This is the preferred weekday window.",
+        "utc_hour": 14,
+        "weekday": 2,
+    })
+    cycle = client.post(f"/api/bot/cycle?account_id={forex['id']}&execute=true&timeframe=15m")
+    assert cycle.status_code == 200, cycle.text
+    notes = " ".join(cycle.json()["notes"])
+    assert "already use the book exposure" in notes
+    assert "holding the open short" in notes
+    positions = client.get(f"/api/portfolio/positions?account_id={forex['id']}")
+    assert positions.status_code == 200, positions.text
+    assert len(positions.json()) == 1
+    assert positions.json()[0]["symbol"] == "GBP/USD"
 
 
 def test_gold_research_paper_fill_and_real_mode_stay_honest(client, auth, monkeypatch):
