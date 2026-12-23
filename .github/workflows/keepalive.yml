@@ -2,25 +2,60 @@ name: Keep API awake
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    # Backup only. GitHub often delays this, so the job also re-queues itself.
+    - cron: "7 * * * *"
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/keepalive.yml
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: exbot-keepalive
+  cancel-in-progress: false
 
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 55
     steps:
-      - name: Ping keepalive until the free host answers
+      - name: Ping the API every 4 minutes for 48 minutes
         run: |
           url="https://exbot-api.onrender.com/api/keepalive"
-          for attempt in 1 2 3 4 5; do
-            body="$(curl -fsS --max-time 90 -X GET "$url" || true)"
-            if [ "$body" = "ok" ]; then
-              echo "keepalive ok on attempt $attempt"
-              exit 0
-            fi
-            echo "attempt $attempt did not get ok"
-            sleep 20
+          end=$((SECONDS + 2880))
+          ok=0
+          while [ "$SECONDS" -lt "$end" ]; do
+            body=""
+            for attempt in 1 2 3 4 5; do
+              body="$(curl -fsS --max-time 90 -X GET "$url" || true)"
+              if [ "$body" = "ok" ]; then
+                echo "keepalive ok on attempt $attempt"
+                ok=1
+                break
+              fi
+              echo "attempt $attempt did not get ok"
+              sleep 15
+            done
+            sleep 240
           done
-          echo "keepalive failed after retries"
-          exit 1
+          if [ "$ok" -ne 1 ]; then
+            echo "keepalive failed for the whole window"
+            exit 1
+          fi
+
+      - name: Queue the next keepalive window
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          queued="$(gh run list --workflow keepalive.yml --status queued --json databaseId --jq 'length')"
+          if [ "$queued" = "0" ]; then
+            gh workflow run keepalive.yml --ref "${GITHUB_REF_NAME}"
+            echo "queued next keepalive window"
+          else
+            echo "a keepalive window is already queued"
+          fi

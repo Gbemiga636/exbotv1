@@ -1,0 +1,29 @@
+name: Keep scheduled workflows enabled
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  heartbeat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Commit only when the repo has been quiet
+        run: |
+          last="$(git log -1 --format=%ct)"
+          now="$(date +%s)"
+          age_days=$(( (now - last) / 86400 ))
+          echo "days since last commit: $age_days"
+          if [ "$age_days" -lt 45 ]; then
+            echo "repo is active enough"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "Keep scheduled keepalive enabled. [skip ci]"
+          git push
