@@ -92,8 +92,8 @@ export default function OverviewPage() {
     queryFn: () => api<{ pairs: Array<{ symbol: string; market: string; strategy: string; why: string }>; note: string }>(`/api/strategies/pairs?market=${selectedMarket(modeId)}`),
   });
   const bot = useQuery({
-    queryKey: ["bot"],
-    queryFn: () => api<{ running: boolean; paused?: boolean; state?: string; started_at?: string | null; account_id?: string; last_run_at?: string | null; last_error?: string; last_summary?: string }>("/api/bot/status"),
+    queryKey: ["bot", account?.id],
+    queryFn: () => api<{ running: boolean; paused?: boolean; state?: string; started_at?: string | null; account_id?: string; last_run_at?: string | null; last_error?: string; last_summary?: string; running_count?: number }>(account?.id ? `/api/bot/status?account_id=${account.id}` : "/api/bot/status"),
     refetchInterval: 15000,
   });
   const modes = useQuery({
@@ -250,12 +250,12 @@ export default function OverviewPage() {
       if (action === "start" && account) {
         await saveDeskSettings();
         await api("/api/bot/start", { method: "POST", body: JSON.stringify({ account_id: account.id, timeframe, interval_seconds: Number(intervalSeconds) }) });
-      } else if (action === "pause") {
-        await api("/api/bot/pause", { method: "POST" });
-      } else if (action === "resume") {
-        await api("/api/bot/resume", { method: "POST" });
-      } else if (action === "stop") {
-        await api("/api/bot/stop", { method: "POST" });
+      } else if (action === "pause" && account) {
+        await api(`/api/bot/pause?account_id=${account.id}`, { method: "POST" });
+      } else if (action === "resume" && account) {
+        await api(`/api/bot/resume?account_id=${account.id}`, { method: "POST" });
+      } else if (action === "stop" && account) {
+        await api(`/api/bot/stop?account_id=${account.id}`, { method: "POST" });
       } else if (action === "flatten" && account) {
         await api(`/api/risk/flatten?account_id=${account.id}`, { method: "POST" });
       }
@@ -277,7 +277,7 @@ export default function OverviewPage() {
         <div>
           <p className="eyebrow"><i className="fa-solid fa-gauge-high" aria-hidden="true" /> Trading desk</p>
           <h1>Overview</h1>
-          <p className="lede">One book at a time. Simulated, testnet, and real balances stay separate, and every figure comes from that book&apos;s ledger.</p>
+          <p className="lede">Each book can run its own bot at the same time. Simulated, testnet, and real balances stay separate, and every figure comes from that book&apos;s ledger.</p>
         </div>
         <div className="hero-equity">
           <span>Equity</span>
@@ -289,7 +289,7 @@ export default function OverviewPage() {
       <section className="status-row">
         <Status icon="fa-database" label="Database" value={String(health.data?.database || "…")} ok={health.data?.database === "ok"} />
         <Status icon="fa-tower-broadcast" label="Stream" value={String(health.data?.market_stream || "…")} ok={health.data?.market_stream === "connected"} />
-        <Status icon="fa-robot" label="Bot" value={bot.data?.state || (bot.data?.running ? "running" : "stopped")} ok={Boolean(bot.data?.running)} />
+        <Status icon="fa-robot" label="Bots" value={bot.data?.running_count ? `${bot.data.running_count} running` : bot.data?.state || "stopped"} ok={Boolean(bot.data?.running_count || bot.data?.running)} />
         <Status icon="fa-clock" label="Clock" value={clock || "…"} />
       </section>
 
@@ -369,6 +369,20 @@ export default function OverviewPage() {
           {bot.data?.last_error && <div className="error">{bot.data.last_error}</div>}
           <div className="desk-controls">
             <button className="btn" disabled={(!selected.can_execute && selected.environment !== "simulated") || pending !== ""} onClick={() => setBot("start")}><i className="fa-solid fa-play" aria-hidden="true" /> {pending === "start" ? "Starting" : "Start bot"}</button>
+            <button className="btn" disabled={pending !== ""} onClick={async () => {
+              setPending("start-all");
+              setActionError("");
+              try {
+                await api("/api/bot/start-all", { method: "POST" });
+                await client.invalidateQueries({ queryKey: ["bot"] });
+                await client.invalidateQueries({ queryKey: ["modes"] });
+                refresh();
+              } catch (err) {
+                setActionError(err instanceof Error ? err.message : "The paper bots did not start");
+              } finally {
+                setPending("");
+              }
+            }}><i className="fa-solid fa-play" aria-hidden="true" /> {pending === "start-all" ? "Starting all" : "Start all paper bots"}</button>
             <button className="btn secondary" disabled={!bot.data?.running || Boolean(bot.data?.paused) || pending !== ""} onClick={() => setBot("pause")}><i className="fa-solid fa-pause" aria-hidden="true" /> Pause</button>
             <button className="btn secondary" disabled={!bot.data?.paused || pending !== ""} onClick={() => setBot("resume")}><i className="fa-solid fa-forward" aria-hidden="true" /> Resume</button>
             <button className="btn secondary" disabled={pending !== ""} onClick={() => setBot("stop")}><i className="fa-solid fa-stop" aria-hidden="true" /> Stop</button>

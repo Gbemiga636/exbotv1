@@ -229,14 +229,14 @@ class AuditLog(Base):
 class BotState(Base):
     __tablename__ = "bot_states"
 
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    account_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     running: Mapped[bool] = mapped_column(Boolean, default=False)
     paused: Mapped[bool] = mapped_column(Boolean, default=False)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     interval_seconds: Mapped[int] = mapped_column(Integer, default=60)
     timeframe: Mapped[str] = mapped_column(String(8), default="15m")
     watchlist: Mapped[str] = mapped_column(Text, default="BTC/USDT,ETH/USDT,SOL/USDT,BNB/USDT,XRP/USDT")
-    account_id: Mapped[str] = mapped_column(String(36), default="")
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str] = mapped_column(Text, default="")
     last_summary: Mapped[str] = mapped_column(Text, default="")

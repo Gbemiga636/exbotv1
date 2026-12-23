@@ -71,16 +71,47 @@ def test_desk_has_four_paper_books_and_bot_start_is_honest(client, auth):
     options_start = client.post("/api/bot/start", json={"account_id": options["id"], "timeframe": "15m", "interval_seconds": 60})
     assert options_start.status_code == 200, options_start.text
     assert options_start.json()["executes_orders"] is False
+    forex_status = client.get(f"/api/bot/status?account_id={forex['id']}")
+    assert forex_status.json()["running"] is True
     crypto = next(row for row in books.json() if row["market"] == "crypto" and row["environment"] == "simulated")
     crypto_start = client.post("/api/bot/start", json={"account_id": crypto["id"]})
     assert crypto_start.status_code == 200, crypto_start.text
     assert crypto_start.json()["executes_orders"] is True
+    both = client.get("/api/bot/status")
+    assert both.json()["running_count"] >= 3
     strategies = client.get("/api/strategies")
     assert strategies.status_code == 200, strategies.text
     enabled = {row["key"] for row in strategies.json() if row["enabled"]}
     assert "trend_following" in enabled
     assert "time_series_momentum" in enabled
     assert "order_book_imbalance" not in enabled
+
+
+def test_start_all_runs_every_simulated_book(client, auth):
+    started = client.post("/api/bot/start-all")
+    assert started.status_code == 200, started.text
+    body = started.json()
+    assert len(body["started"]) == 4
+    markets = {row["market"] for row in body["started"]}
+    assert markets == {"crypto", "forex", "options", "gold"}
+    status = client.get("/api/bot/status")
+    assert status.json()["running_count"] == 4
+    modes = {row["id"]: row for row in client.get("/api/modes").json()["modes"]}
+    assert modes["crypto_simulated"]["bot_running"] is True
+    assert modes["forex_simulated"]["bot_running"] is True
+    assert modes["options_simulated"]["bot_running"] is True
+    assert modes["gold_simulated"]["bot_running"] is True
+    books = client.get("/api/accounts").json()
+    gold = next(row for row in books if row["market"] == "gold" and row["environment"] == "simulated")
+    stopped = client.post(f"/api/bot/stop?account_id={gold['id']}")
+    assert stopped.status_code == 200, stopped.text
+    after = client.get("/api/bot/status")
+    assert after.json()["running_count"] == 3
+    gold_status = client.get(f"/api/bot/status?account_id={gold['id']}")
+    assert gold_status.json()["running"] is False
+    forex = next(row for row in books if row["market"] == "forex" and row["environment"] == "simulated")
+    forex_status = client.get(f"/api/bot/status?account_id={forex['id']}")
+    assert forex_status.json()["running"] is True
 
 
 def test_forex_quantity_leaves_room_for_later_positions():
@@ -406,7 +437,7 @@ def test_gold_research_paper_fill_and_real_mode_stay_honest(client, auth, monkey
     assert started.json()["executes_orders"] is True
     cycle = client.post(f"/api/bot/cycle?account_id={gold['id']}&execute=true&timeframe=1d")
     assert cycle.status_code == 200, cycle.text
-    client.post("/api/bot/stop")
+    client.post(f"/api/bot/stop?account_id={gold['id']}")
     modes = {row["id"]: row for row in client.get("/api/modes").json()["modes"]}
     assert modes["gold_live"]["can_execute"] is False
     crypto = next(row for row in books if row["market"] == "crypto" and row["environment"] == "simulated")

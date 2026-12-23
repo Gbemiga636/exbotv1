@@ -79,8 +79,9 @@ export default function GoldPage() {
   const books = useQuery({ queryKey: ["accounts"], queryFn: () => api<Array<{ id: string; market?: string; environment: string; equity: number | null; cash: number }>>("/api/accounts") });
   const goldBook = (books.data || []).find((book) => (book.market || "crypto") === "gold" && book.environment === "simulated");
   const bot = useQuery({
-    queryKey: ["bot"],
-    queryFn: () => api<Bot>("/api/bot/status"),
+    queryKey: ["bot", goldBook?.id],
+    enabled: Boolean(goldBook?.id),
+    queryFn: () => api<Bot>(`/api/bot/status?account_id=${goldBook?.id}`),
     refetchInterval: 15000,
   });
   const overview = useQuery({
@@ -102,7 +103,7 @@ export default function GoldPage() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
-  const goldBotRunning = Boolean(bot.data?.running && goldBook && bot.data.account_id === goldBook.id);
+  const goldBotRunning = Boolean(bot.data?.running && goldBook);
 
   useEffect(() => {
     if (goldBook?.id) desk.setAccountId(goldBook.id);
@@ -118,10 +119,10 @@ export default function GoldPage() {
           method: "POST",
           body: JSON.stringify({ account_id: goldBook.id, timeframe: "1d", interval_seconds: 60 }),
         });
-        setMessage("Gold simulated bot started. Come back later and read Gold equity for profit or loss.");
+        setMessage("Gold simulated bot started. Crypto, Forex, and options bots can keep running. Come back later and read Gold equity for profit or loss.");
       } else {
-        await api("/api/bot/stop", { method: "POST" });
-        setMessage("Gold bot stopped. Open positions stay on the book until they hit a stop, a target, or the trend changes.");
+        await api(`/api/bot/stop?account_id=${goldBook.id}`, { method: "POST" });
+        setMessage("Gold bot stopped. Other books keep running. Open gold positions stay on the book until they hit a stop, a target, or the trend changes.");
       }
       desk.setAccountId(goldBook.id);
       await desk.refresh();
@@ -214,7 +215,7 @@ export default function GoldPage() {
           <button className="btn secondary" disabled={pending !== ""} onClick={() => setBot("stop")}>{pending === "stop" ? "Stopping" : "Stop bot"}</button>
         </div>
         <p className="text-sm text-mute">Selected book: {desk.account ? `${desk.account.name} · ${desk.account.market || "crypto"}` : "none"}. Simulated gold can start. Real gold stays unavailable until a gold broker is connected.</p>
-        <p className="text-sm text-mute">Bot {goldBotRunning ? "running on this gold book" : bot.data?.running ? "running on another book" : "stopped"}. Last cycle {when(bot.data?.last_run_at)}.</p>
+        <p className="text-sm text-mute">Bot {goldBotRunning ? "running on this gold book" : "stopped"}. Last cycle {when(bot.data?.last_run_at)}.</p>
         {bot.data?.last_error && goldBotRunning && <div className="error">{bot.data.last_error}</div>}
       </section>
       <section className="panel">

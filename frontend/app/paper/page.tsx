@@ -18,7 +18,11 @@ export default function PaperPage() {
   const [spread, setSpread] = useState("2");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const status = useQuery({ queryKey: ["bot"], queryFn: () => api<Record<string, unknown>>("/api/bot/status") });
+  const status = useQuery({
+    queryKey: ["bot", account?.id],
+    enabled: Boolean(account?.id),
+    queryFn: () => api<Record<string, unknown>>(`/api/bot/status?account_id=${account?.id}`),
+  });
 
   async function call(path: string, body?: unknown) {
     if (!account) return;
@@ -66,7 +70,7 @@ export default function PaperPage() {
       </section>
       <section className="panel flex flex-wrap items-center gap-3">
         <button className="btn" onClick={() => account && call("/api/bot/start", { account_id: account.id, timeframe: "15m", interval_seconds: 60 })}>Start bot</button>
-        <button className="btn secondary" onClick={() => call("/api/bot/stop")}>Stop bot</button>
+        <button className="btn secondary" onClick={() => account && call(`/api/bot/stop?account_id=${account.id}`)}>Stop bot</button>
         <button className="btn secondary" onClick={() => account && call(`/api/bot/cycle?account_id=${account.id}&execute=true&timeframe=15m`)}>Run one cycle</button>
         <p className="text-sm text-mute">Status: {status.data?.running ? "running" : "stopped"}</p>
       </section>

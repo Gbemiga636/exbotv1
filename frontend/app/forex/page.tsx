@@ -18,9 +18,12 @@ export default function ForexPage() {
   const desk = useDesk();
   const client = useQueryClient();
   const scan = useQuery({ queryKey: ["forex-scan"], queryFn: () => api<Scan>("/api/forex/scan"), refetchInterval: 20000 });
+  const books = useQuery({ queryKey: ["accounts"], queryFn: () => api<Array<{ id: string; market?: string; environment: string }>>("/api/accounts") });
+  const forexBook = (books.data || []).find((book) => (book.market || "crypto") === "forex" && book.environment === "simulated");
   const bot = useQuery({
-    queryKey: ["bot"],
-    queryFn: () => api<{ running: boolean; last_run_at?: string | null; last_summary?: string; account_id?: string }>("/api/bot/status"),
+    queryKey: ["bot", forexBook?.id],
+    enabled: Boolean(forexBook?.id),
+    queryFn: () => api<{ running: boolean; last_run_at?: string | null; last_summary?: string; account_id?: string }>(`/api/bot/status?account_id=${forexBook?.id}`),
     refetchInterval: 15000,
   });
   const [amount, setAmount] = useState("10000");

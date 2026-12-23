@@ -623,8 +623,8 @@ def set_simulated_balance(account_id: str, body: SimulatedBalanceBody, request: 
     currency = body.currency.upper()
     if currency not in {"USD", "NGN"}:
         raise HTTPException(status_code=400, detail="Choose USD or NGN")
-    state = db.get(BotState, user.id)
-    if state and state.running and state.account_id == account.id:
+    state = db.get(BotState, account.id)
+    if state and state.user_id == user.id and state.running:
         raise HTTPException(status_code=400, detail="Stop the bot before changing the simulated balance")
     if open_positions(db, account.id):
         raise HTTPException(status_code=400, detail="Close open positions before changing the simulated balance")
@@ -708,7 +708,7 @@ def overview(account_id: str, user: User = Depends(current_user), db: Session = 
     points = list(db.scalars(select(EquityPoint).where(EquityPoint.account_id == account.id).order_by(EquityPoint.day.asc())))
     drawdown = compute_metrics([float(point.equity) for point in points], [], "1d").get("max_drawdown") if len(points) >= 2 else None
     windows = performance_windows(db, account, equity, closed)
-    bot = db.get(BotState, user.id)
+    bot = db.get(BotState, account.id)
     db.commit()
     return {
         "account": _money_account(account, snap),
@@ -729,10 +729,10 @@ def overview(account_id: str, user: User = Depends(current_user), db: Session = 
         "strategy_history": strategy_history(closed),
         "recent_trades": [trade_payload(pos) for pos in closed[:8]],
         "bot": {
-            "running": bool(bot and bot.running),
-            "last_error": bot.last_error if bot else "",
-            "last_run_at": bot.last_run_at.isoformat() if bot and bot.last_run_at else None,
-            "last_summary": bot.last_summary if bot else "",
+            "running": bool(bot and bot.user_id == user.id and bot.running),
+            "last_error": bot.last_error if bot and bot.user_id == user.id else "",
+            "last_run_at": bot.last_run_at.isoformat() if bot and bot.user_id == user.id and bot.last_run_at else None,
+            "last_summary": bot.last_summary if bot and bot.user_id == user.id else "",
         },
         "notes": [
             "Returns are equity minus net deposits and withdrawals.",
@@ -921,9 +921,39 @@ def scanner(account_id: str, timeframe: str = "15m", user: User = Depends(curren
     return result
 
 
-@router.post("/bot/start")
-def start_bot(body: BotBody, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    account = _owned_account(db, user, body.account_id)
+def _bot_payload(state: BotState | None) -> dict:
+    if not state:
+        return {"running": False, "paused": False, "state": "stopped"}
+    paused = bool(getattr(state, "paused", False))
+    return {
+        "running": state.running,
+        "paused": paused,
+        "state": "paused" if state.running and paused else "running" if state.running else "stopped",
+        "started_at": state.started_at.isoformat() if getattr(state, "started_at", None) else None,
+        "account_id": state.account_id,
+        "timeframe": state.timeframe,
+        "interval_seconds": state.interval_seconds,
+        "watchlist": state.watchlist,
+        "last_run_at": state.last_run_at.isoformat() if state.last_run_at else None,
+        "last_error": state.last_error,
+        "last_summary": state.last_summary,
+    }
+
+
+def _user_bots(db: Session, user_id: str) -> list[BotState]:
+    return list(db.scalars(select(BotState).where(BotState.user_id == user_id)))
+
+
+def _owned_bot(db: Session, user: User, account_id: str | None) -> BotState | None:
+    if not account_id:
+        return None
+    state = db.get(BotState, account_id)
+    if state is None or state.user_id != user.id:
+        return None
+    return state
+
+
+def _start_account_bot(db: Session, user: User, account: Account, timeframe: str, interval_seconds: int, watchlist: str | None = None) -> dict:
     market = getattr(account, "market", None) or "crypto"
     if market != "crypto" and account.environment != "simulated":
         raise HTTPException(status_code=400, detail="Forex, options, and gold real or demo brokers are not connected. This mode cannot start.")
@@ -931,15 +961,15 @@ def start_bot(body: BotBody, user: User = Depends(current_user), db: Session = D
         raise HTTPException(status_code=403, detail="The bot will not start on a live account that is not armed.")
     if account.kill_switch or account.trading_locked:
         raise HTTPException(status_code=400, detail=account.lock_reason or "This book is locked. Clear the lock before starting.")
-    state = db.get(BotState, user.id) or BotState(user_id=user.id)
+    state = db.get(BotState, account.id) or BotState(user_id=user.id, account_id=account.id)
+    state.user_id = user.id
     state.running = True
     state.paused = False
     state.started_at = utcnow()
-    state.account_id = account.id
-    state.timeframe = body.timeframe
-    state.interval_seconds = max(30, min(body.interval_seconds, 3600))
-    if body.watchlist:
-        state.watchlist = body.watchlist
+    state.timeframe = timeframe
+    state.interval_seconds = max(30, min(interval_seconds, 3600))
+    if watchlist:
+        state.watchlist = watchlist
     elif market == "crypto":
         state.watchlist = CRYPTO_WATCHLIST
     elif market == "forex":
@@ -978,59 +1008,121 @@ def start_bot(body: BotBody, user: User = Depends(current_user), db: Session = D
             state.last_error = str(exc)[:500]
         state.last_run_at = utcnow()
     audit(db, user.id, "bot_started", f"{account.environment} {market}")
+    return {
+        "running": True,
+        "environment": account.environment,
+        "market": market,
+        "account_id": account.id,
+        "executes_orders": market == "crypto" or (market in {"forex", "gold"} and account.environment == "simulated"),
+        "note": note,
+    }
+
+
+def _paper_books_for_start(db: Session, user: User) -> list[Account]:
+    _ensure_market_books(db, user)
+    accounts = list(db.scalars(select(Account).where(Account.user_id == user.id, Account.environment == "simulated")))
+    chosen = []
+    for market in ("crypto", "forex", "options", "gold"):
+        books = [row for row in accounts if (getattr(row, "market", None) or "crypto") == market]
+        if not books:
+            continue
+        running = next((row for row in books if (state := db.get(BotState, row.id)) and state.running), None)
+        chosen.append(running or books[0])
+    return chosen
+
+
+@router.post("/bot/start")
+def start_bot(body: BotBody, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    account = _owned_account(db, user, body.account_id)
+    payload = _start_account_bot(db, user, account, body.timeframe, body.interval_seconds, body.watchlist)
     db.commit()
-    return {"running": True, "environment": account.environment, "market": market, "executes_orders": market == "crypto" or (market in {"forex", "gold"} and account.environment == "simulated"), "note": note}
+    return payload
+
+
+@router.post("/bot/start-all")
+def start_all_bots(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    started = []
+    skipped = []
+    for account in _paper_books_for_start(db, user):
+        try:
+            started.append(_start_account_bot(db, user, account, "15m" if (account.market or "crypto") != "gold" else "1d", 60))
+        except HTTPException as exc:
+            skipped.append({"account_id": account.id, "market": account.market, "reason": exc.detail})
+    db.commit()
+    return {
+        "running": True,
+        "started": started,
+        "skipped": skipped,
+        "note": "Each simulated book keeps its own bot. Starting one book leaves the others running.",
+    }
 
 
 @router.post("/bot/stop")
-def stop_bot(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    state = db.get(BotState, user.id)
-    if state:
-        state.running = False
-        state.paused = False
+def stop_bot(account_id: str | None = None, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if account_id:
+        state = _owned_bot(db, user, account_id)
+        if state:
+            state.running = False
+            state.paused = False
+    else:
+        for state in _user_bots(db, user.id):
+            state.running = False
+            state.paused = False
     db.commit()
-    return {"running": False, "paused": False}
+    return {"running": False, "paused": False, "account_id": account_id}
 
 
 @router.post("/bot/pause")
-def pause_bot(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    state = db.get(BotState, user.id)
-    if not state or not state.running:
+def pause_bot(account_id: str | None = None, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    states = [_owned_bot(db, user, account_id)] if account_id else [row for row in _user_bots(db, user.id) if row.running]
+    states = [row for row in states if row and row.running]
+    if not states:
         raise HTTPException(status_code=400, detail="The bot is not running.")
-    state.paused = True
+    for state in states:
+        state.paused = True
     db.commit()
-    return {"running": True, "paused": True}
+    return {"running": True, "paused": True, "account_id": account_id}
 
 
 @router.post("/bot/resume")
-def resume_bot(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    state = db.get(BotState, user.id)
-    if not state or not state.running:
+def resume_bot(account_id: str | None = None, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    states = [_owned_bot(db, user, account_id)] if account_id else [row for row in _user_bots(db, user.id) if row.running]
+    states = [row for row in states if row and row.running]
+    if not states:
         raise HTTPException(status_code=400, detail="The bot is not running.")
-    state.paused = False
+    for state in states:
+        state.paused = False
     db.commit()
-    return {"running": True, "paused": False}
+    return {"running": True, "paused": False, "account_id": account_id}
 
 
 @router.get("/bot/status")
-def bot_status(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    state = db.get(BotState, user.id)
-    if not state:
-        return {"running": False, "paused": False, "state": "stopped"}
-    paused = bool(getattr(state, "paused", False))
-    return {
-        "running": state.running,
-        "paused": paused,
-        "state": "paused" if state.running and paused else "running" if state.running else "stopped",
-        "started_at": state.started_at.isoformat() if getattr(state, "started_at", None) else None,
-        "account_id": state.account_id,
-        "timeframe": state.timeframe,
-        "interval_seconds": state.interval_seconds,
-        "watchlist": state.watchlist,
-        "last_run_at": state.last_run_at.isoformat() if state.last_run_at else None,
-        "last_error": state.last_error,
-        "last_summary": state.last_summary,
-    }
+def bot_status(account_id: str | None = None, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    bots = _user_bots(db, user.id)
+    payload = [_bot_payload(row) | {"market": (db.get(Account, row.account_id).market if db.get(Account, row.account_id) else "")} for row in bots]
+    if account_id:
+        state = _owned_bot(db, user, account_id)
+        body = _bot_payload(state)
+        body["bots"] = payload
+        body["running_count"] = sum(1 for row in bots if row.running)
+        return body
+    running = [row for row in bots if row.running]
+    def _stamp(row: BotState):
+        value = row.last_run_at or row.started_at
+        if value is None:
+            return ""
+        return value.isoformat()
+
+    latest = max(bots, key=_stamp, default=None) if bots else None
+    body = _bot_payload(latest if running else None)
+    if running:
+        body["running"] = True
+        body["paused"] = all(bool(row.paused) for row in running)
+        body["state"] = "paused" if body["paused"] else "running"
+        body["account_id"] = running[0].account_id
+    body["bots"] = payload
+    body["running_count"] = len(running)
+    return body
 
 
 @router.post("/bot/cycle")
@@ -1347,9 +1439,6 @@ def use_exchange(body: UseExchangeBody, request: Request, user: User = Depends(c
             post(db, account, delta, "venue_sync", f"Synced free quote balance from {exchange}")
             shift_capital_baselines(account, delta)
         account.equity_peak = q(max(D(account.equity_peak), cash))
-    bot = db.get(BotState, user.id)
-    if bot:
-        bot.account_id = account.id
     orders_enabled = environment == "demo" or (get_settings().exbot_allow_live and account.live_authorized)
     note = (
         "Demo orders can only go to the official demo host."
@@ -1675,7 +1764,10 @@ def trading_modes(user: User = Depends(current_user), db: Session = Depends(get_
     _ensure_market_books(db, user)
     accounts = list(db.scalars(select(Account).where(Account.user_id == user.id)))
     credentials = list(db.scalars(select(ExchangeCredential).where(ExchangeCredential.user_id == user.id)))
-    state = db.get(BotState, user.id)
+    states = {
+        row.account_id: row
+        for row in db.scalars(select(BotState).where(BotState.user_id == user.id))
+    }
     modes = []
     for mode_id, group, market, environment, label, needs_credentials, can_execute in MODE_CATALOG:
         book = next(
@@ -1707,7 +1799,8 @@ def trading_modes(user: User = Depends(current_user), db: Session = Depends(get_
             reason = "Options simulation can start. It prices model contracts and does not send an order."
         elif market == "gold":
             reason = "Gold simulation can start. It paper-trades XAU/USD on the 50-day trend and stays flat on weekends."
-        running = bool(state and state.running and book and state.account_id == book.id and not getattr(state, "paused", False))
+        state = states.get(book.id) if book else None
+        running = bool(state and state.running and not getattr(state, "paused", False))
         modes.append(
             {
                 "id": mode_id,
